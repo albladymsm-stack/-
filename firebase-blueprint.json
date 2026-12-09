@@ -1,0 +1,211 @@
+{
+  "entities": {
+    "Book": {
+      "title": "Book",
+      "description": "Represents a book available in the store.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "price": { "type": "number" },
+        "description": { "type": "string" },
+        "coverImage": { "type": "string" },
+        "category": { "type": "string" },
+        "fileUrl": { "type": "string", "description": "Download link for the book PDF." },
+        "isLuxury": { "type": "boolean", "description": "Whether the book is featured in the Luxury Books carousel." }
+      },
+      "required": ["title", "price", "description", "category"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Represents a purchase order for books.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "The UID of the user who made the order." },
+        "customerName": { "type": "string", "description": "Full name of the customer." },
+        "customerEmail": { "type": "string", "description": "Email address of the customer." },
+        "bookIds": { "type": "array", "items": { "type": "string" }, "description": "List of IDs of the books purchased." },
+        "total": { "type": "number", "description": "Total amount paid." },
+        "subtotal": { "type": "number", "description": "Amount before discount." },
+        "discountAmount": { "type": "number", "description": "Amount discounted using the coupon." },
+        "couponCode": { "type": "string", "description": "Coupon code used for this order." },
+        "currency": { "type": "string", "description": "Currency used for payment." },
+        "paymentMethod": { "type": "string", "enum": ["card", "bank"], "description": "How the user paid." },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "ai_rejected"], "description": "Current status of the order." },
+        "transactionId": { "type": "string", "maxLength": 128, "description": "Optional transaction or AI verification ID." },
+        "aiNote": { "type": "string", "maxLength": 500, "description": "Short note from server-side AI receipt inspection." },
+        "receiptImage": { "type": ["string", "null"], "maxLength": 400000, "description": "Compressed preview of the uploaded transfer receipt image." },
+        "phone": { "type": "string", "maxLength": 30, "description": "Optional customer phone number for SMS alerts." },
+        "notificationSent": { "type": "boolean", "description": "Whether approval email/SMS notification was sent." },
+        "approvedAt": { "type": ["string", "null"], "description": "ISO timestamp when the order was approved." },
+        "isReviewed": { "type": "boolean", "description": "Whether the user has reviewed this order." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "customerName", "customerEmail", "bookIds", "total", "currency", "paymentMethod", "status", "createdAt", "updatedAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Represents a user profile.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "ownedBookIds": { "type": "array", "items": { "type": "string" }, "description": "List of book IDs the user has access to." },
+        "isAdmin": { "type": "boolean", "description": "Whether the user is an admin." },
+        "isBanned": { "type": "boolean", "description": "Whether the user account is banned." },
+        "emailBanned": { "type": "boolean", "description": "Whether the user's email is banned." },
+        "deviceBanned": { "type": "boolean", "description": "Whether the user's device is banned from accessing the site." },
+        "deviceId": { "type": ["string", "null"], "description": "Unique device/browser identifier associated with this user." },
+        "bannedAt": { "type": ["string", "null"], "description": "ISO timestamp when the user was banned, or null." }
+      },
+      "required": ["email", "ownedBookIds"]
+    },
+    "Cart": {
+      "title": "Cart",
+      "description": "Represents a user's persistent shopping cart.",
+      "type": "object",
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "CartItem" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["items", "updatedAt"]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "price": { "type": "number" },
+        "quantity": { "type": "number" }
+      }
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Represents a user notification.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "The UID of the recipient." },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string", "enum": ["order_placed", "order_approved", "order_rejected", "admin_promoted"] },
+        "isRead": { "type": "boolean" },
+        "relatedId": { "type": "string", "description": "ID of the related order." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "message", "type", "isRead", "createdAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Represents a customer review.",
+      "type": "object",
+      "properties": {
+        "userName": { "type": "string" },
+        "rating": { "type": "number", "minimum": 1, "maximum": 5 },
+        "comment": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userName", "rating", "comment", "status", "createdAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Represents a discount coupon.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "type": { "type": "string", "enum": ["percentage", "fixed"] },
+        "value": { "type": "number" },
+        "expiryDate": { "type": "string", "format": "date-time" },
+        "usageLimit": { "type": "number" },
+        "usageCount": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "type", "value", "expiryDate", "usageLimit", "usageCount", "active", "createdAt"]
+    },
+    "Setting": {
+      "title": "Setting",
+      "description": "Global application settings.",
+      "type": "object",
+      "properties": {
+        "whatsapp": { "type": "string" },
+        "email": { "type": "string" },
+        "snapchat": { "type": "string" },
+        "instagram": { "type": "string" },
+        "tiktok": { "type": "string" },
+        "telegram": { "type": "string" },
+        "subscriptionLink": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "BookRating": {
+      "title": "BookRating",
+      "description": "Verified purchaser 1-5 star rating and optional comment for a specific book.",
+      "type": "object",
+      "properties": {
+        "bookId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "comment": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookId", "userId", "userName", "rating", "createdAt", "updatedAt"]
+    },
+    "BannedDevice": {
+      "title": "BannedDevice",
+      "description": "Represents a device banned from accessing the store.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "targetEmail": { "type": "string" },
+        "bannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "bannedAt"]
+    }
+  },
+  "firestore": {
+    "/books/{bookId}": {
+      "schema": "Book",
+      "description": "Collection of books."
+    },
+    "/orders/{orderId}": {
+      "schema": "Order",
+      "description": "Collection of orders."
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Collection of user profiles."
+    },
+    "/users/{userId}/cart/{cartId}": {
+      "schema": "Cart",
+      "description": "User's persistent cart data."
+    },
+    "/notifications/{notificationId}": {
+      "schema": "Notification",
+      "description": "User notifications."
+    },
+    "/reviews/{reviewId}": {
+      "schema": "Review",
+      "description": "Customer reviews."
+    },
+    "/book_ratings/{ratingId}": {
+      "schema": "BookRating",
+      "description": "Per-book star ratings submitted by verified purchasers."
+    },
+    "/settings/{settingId}": {
+      "schema": "Setting",
+      "description": "Application singleton settings."
+    },
+    "/coupons/{couponId}": {
+      "schema": "Coupon",
+      "description": "Collection of discount coupons."
+    },
+    "/banned_devices/{deviceId}": {
+      "schema": "BannedDevice",
+      "description": "Collection of banned device identifiers."
+    }
+  }
+}

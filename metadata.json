@@ -1,0 +1,8 @@
+{
+  "name": "كتب البرمجة",
+  "description": "منصة كتب البرمجة الموثقة - المتجر التقني الأول المتخصص في بيع الكتب التعليمية في مجالات البرمجة والذكاء الاصطناعي والأمن السيبراني مع توثيق رسمي وتسليم فوري.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

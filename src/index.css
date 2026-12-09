@@ -1,0 +1,55 @@
+@import url('https://fonts.googleapis.com/css2?family=Readex+Pro:wght@200;300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Readex Pro", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-brand-primary: #10b981; /* Emerald 500 */
+  --color-brand-secondary: #34d399; /* Emerald 400 */
+  --color-brand-accent: #818cf8; /* Indigo 400 */
+  --color-bg-dark: #020617; /* Slate 950 */
+}
+
+:root {
+  --brand-gradient: linear-gradient(135deg, #10b981 0%, #6366f1 100%);
+}
+
+body {
+  @apply bg-slate-950 text-white/90;
+  font-feature-settings: "ss01", "ss02", "cv01";
+}
+
+.frosted-glass {
+  @apply backdrop-blur-xl bg-white/5 border border-white/10;
+}
+
+.glass-card {
+  @apply backdrop-blur-md bg-white/5 border border-white/10 shadow-2xl;
+}
+
+.brand-button {
+  @apply bg-emerald-500 text-slate-950 px-6 py-2 rounded-full hover:bg-emerald-400 transition-all duration-300 shadow-lg shadow-emerald-500/20 flex items-center gap-2 justify-center font-bold;
+}
+
+.secondary-button {
+  @apply px-6 py-2 bg-white/5 border border-white/10 rounded-full hover:bg-white/10 transition-all duration-300 flex items-center gap-2 justify-center text-white/70;
+}
+
+/* RTL Specifics */
+[dir="rtl"] .ml-auto {
+  margin-right: auto;
+  margin-left: 0;
+}
+
+.text-gradient {
+  @apply text-transparent bg-clip-text bg-gradient-to-l from-emerald-400 to-indigo-400;
+}
+
+@utility no-scrollbar {
+  &::-webkit-scrollbar {
+    display: none;
+  }
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

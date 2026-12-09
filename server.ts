@@ -1,0 +1,917 @@
+import "dotenv/config";
+import crypto from "crypto";
+import express, { NextFunction, Request, Response } from "express";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import path from "path";
+import { z } from "zod";
+import { getApp, getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+import firebaseConfig from "./firebase-applet-config.json";
+import { verifyBankReceiptOnServer } from "./server/gemini";
+import {
+  notifyPendingOrderByEmail,
+  onOrderApproved,
+  onSupportTicketCreated,
+  sendPromoOfferEmails,
+  sendTicketReplyEmail,
+} from "./server/notifications";
+import { books as staticBooks } from "./src/data/books";
+import { CURRENCY_CONFIG } from "./src/constants";
+import type { Currency } from "./src/types";
+
+const ADMIN_OWNER_EMAIL = "albladymsm@gmail.com";
+
+function getFirebaseAdminAuth() {
+  if (!firebaseConfig.projectId || firebaseConfig.projectId === "remixed-project-id") {
+    return null;
+  }
+  const app = getApps().length
+    ? getApp()
+    : initializeApp({ projectId: firebaseConfig.projectId });
+  return getAuth(app);
+}
+
+async function verifyAdminBearerToken(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.get("authorization");
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "يجب تسجيل الدخول بصلاحية الإدارة" });
+  }
+
+  const token = authHeader.slice("Bearer ".length).trim();
+  if (!token) {
+    return res.status(401).json({ error: "رمز التحقق مفقود" });
+  }
+
+  const adminAuth = getFirebaseAdminAuth();
+  if (!adminAuth) {
+    return res.status(503).json({ error: "خدمة التحقق من الهوية غير مهيأة" });
+  }
+
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    if (decoded.email !== ADMIN_OWNER_EMAIL || decoded.email_verified !== true) {
+      return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذا الإجراء" });
+    }
+    return next();
+  } catch {
+    return res.status(401).json({ error: "رمز الجلسة غير صالحة أو منتهي الصلاحية" });
+  }
+}
+
+interface AuthenticatedRequest extends Request {
+  verifiedUser?: {
+    uid: string;
+    name: string;
+    email: string;
+  };
+  bearerToken?: string;
+}
+
+async function requireGoogleAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const authHeader = req.get("authorization") || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : "";
+
+  if (!token) {
+    return res.status(401).json({
+      accepted: false,
+      requireLogin: true,
+      error: "يجب تسجيل الدخول عبر جوجل أولاً لإتمام الدفع.",
+    });
+  }
+
+  const adminAuth = getFirebaseAdminAuth();
+  if (!adminAuth) {
+    return res.status(503).json({ error: "خدمة التحقق من الهوية غير مهيأة" });
+  }
+
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    req.verifiedUser = {
+      uid: decoded.uid,
+      name: String(decoded.name || decoded.email || "عميل"),
+      email: String(decoded.email || ""),
+    };
+    req.bearerToken = token;
+    return next();
+  } catch {
+    return res.status(401).json({
+      accepted: false,
+      requireLogin: true,
+      error: "جلسة تسجيل الدخول غير صالحة، يرجى تسجيل الدخول عبر جوجل.",
+    });
+  }
+}
+
+function readFirestoreNumber(field: Record<string, unknown> | undefined): number | null {
+  if (!field) return null;
+  if (typeof field.doubleValue === "number") return field.doubleValue;
+  if (typeof field.integerValue === "string" || typeof field.integerValue === "number") {
+    const n = Number(field.integerValue);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+async function fetchServerBookPriceSar(bookId: string): Promise<number | null> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(bookId)) return null;
+
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+
+  if (projectId && projectId !== "remixed-project-id") {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(databaseId)}/documents/books/${encodeURIComponent(bookId)}`;
+      const resp = await fetch(url);
+      if (resp.ok) {
+        const docJson = (await resp.json()) as {
+          fields?: Record<string, Record<string, unknown>>;
+        };
+        const priceVal = readFirestoreNumber(docJson?.fields?.price);
+        if (priceVal !== null && priceVal >= 0) {
+          return priceVal;
+        }
+      }
+    } catch {
+      // Fallback to bundled staticBooks below
+    }
+  }
+
+  const staticBook = staticBooks.find((b) => b.id === bookId);
+  return staticBook ? staticBook.price : null;
+}
+
+async function fetchValidCouponDiscount(
+  couponCode: string,
+  subtotalInCurrency: number,
+  bearerToken: string
+): Promise<number> {
+  const normalized = couponCode.trim().toUpperCase();
+  if (!normalized || normalized.length > 64) return 0;
+
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+  if (!projectId || projectId === "remixed-project-id") return 0;
+
+  try {
+    const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
+    const resp = await fetch(queryUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${bearerToken}`,
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "coupons" }],
+          where: {
+            compositeFilter: {
+              op: "AND",
+              filters: [
+                {
+                  fieldFilter: {
+                    field: { fieldPath: "code" },
+                    op: "EQUAL",
+                    value: { stringValue: normalized },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: "active" },
+                    op: "EQUAL",
+                    value: { booleanValue: true },
+                  },
+                },
+              ],
+            },
+          },
+          limit: 1,
+        },
+      }),
+    });
+
+    if (!resp.ok) return 0;
+    const rows = (await resp.json()) as Array<{
+      document?: { fields?: Record<string, Record<string, unknown>> };
+    }>;
+    const fields = rows?.[0]?.document?.fields;
+    if (!fields) return 0;
+
+    const expiryStr = typeof fields.expiryDate?.stringValue === "string" ? fields.expiryDate.stringValue : "";
+    if (expiryStr && new Date(expiryStr) < new Date()) return 0;
+
+    const usageLimit = readFirestoreNumber(fields.usageLimit) ?? 0;
+    const usageCount = readFirestoreNumber(fields.usageCount) ?? 0;
+    if (usageLimit > 0 && usageCount >= usageLimit) return 0;
+
+    const couponType = typeof fields.type?.stringValue === "string" ? fields.type.stringValue : "";
+    const couponValue = readFirestoreNumber(fields.value) ?? 0;
+    if (couponValue <= 0) return 0;
+
+    if (couponType === "percentage") {
+      return (subtotalInCurrency * couponValue) / 100;
+    }
+    return couponValue;
+  } catch {
+    return 0;
+  }
+}
+
+const SESSION_COOKIE_NAME = "session_id";
+const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 24; // 1 day
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+
+function signSessionId(sessionId: string, issuedAt: number): string {
+  const payload = `${sessionId}.${issuedAt}`;
+  const sig = crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function verifySignedSessionToken(token: string): { sessionId: string; issuedAt: number } | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [sessionId, issuedAtStr, providedSig] = parts;
+  const issuedAt = Number(issuedAtStr);
+  if (!sessionId || !Number.isFinite(issuedAt)) return null;
+  if (Date.now() - issuedAt > SESSION_MAX_AGE_MS) return null;
+
+  const expectedSig = crypto
+    .createHmac("sha256", SESSION_SECRET)
+    .update(`${sessionId}.${issuedAtStr}`)
+    .digest("base64url");
+
+  const providedBuf = Buffer.from(providedSig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    return null;
+  }
+
+  return { sessionId, issuedAt };
+}
+
+function readCookie(req: Request, name: string): string | undefined {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return undefined;
+}
+
+function verifySameOriginCsrf(req: Request, res: Response, next: NextFunction) {
+  const origin = req.get("origin");
+  const expectedHost = (req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim();
+
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host;
+      if (!expectedHost || originHost !== expectedHost) {
+        return res.status(403).json({ error: "طلب مرفوض: مصدر غير مصرح به" });
+      }
+      return next();
+    } catch {
+      return res.status(403).json({ error: "طلب مرفوض: مصدر غير صالح" });
+    }
+  }
+
+  if (req.get("x-requested-with")) {
+    return next();
+  }
+
+  return res.status(403).json({ error: "طلب مرفوض: تعذر التحقق من مصدر الطلب" });
+}
+
+const sessionCookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "none" as const, // Required for AI Studio preview iframe; paired with Origin CSRF check
+  partitioned: true,
+  path: "/",
+  maxAge: SESSION_MAX_AGE_MS,
+};
+
+const contactSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, "الاسم قصير جداً")
+    .max(80, "الاسم طويل جداً")
+    .refine((val) => !/[\r\n]/.test(val), "الاسم لا يجب أن يحتوي على أسطر جديدة"),
+  email: z.string().trim().email("البريد الإلكتروني غير صالح").max(120),
+  message: z
+    .string()
+    .trim()
+    .min(5, "الرسالة قصيرة جداً")
+    .max(1500, "الرسالة تتجاوز الحد المسموح"),
+  website: z.string().max(200).optional().default(""),
+  elapsedMs: z.number().int().min(0).max(86_400_000).optional().default(5000),
+});
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function looksLikeLinkSpam(text: string): boolean {
+  const links = text.match(/https?:\/\/\S+/gi) || [];
+  return links.length > 3;
+}
+
+const approveOrderParamsSchema = z.object({
+  id: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+});
+
+const approveOrderNotifySchema = z.object({
+  customerName: z.string().trim().max(100).optional(),
+  email: z.string().trim().email().max(200).optional().or(z.literal("")),
+  notificationSent: z.boolean().optional().default(false),
+});
+
+const ticketEmailSchema = z.object({
+  type: z.string().trim().max(40).optional(),
+  ticketId: z.string().trim().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/).optional(),
+  customerEmail: z.string().trim().email().max(200).optional().or(z.literal("")),
+  issue: z.string().trim().min(1, "نص التذكرة مطلوب").max(2000),
+  createdAt: z.string().trim().max(64).optional(),
+});
+
+const ownerPendingOrderSchema = z.object({
+  type: z.literal("pending_order"),
+  order: z.object({
+    id: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+    customerName: z.string().trim().max(100).optional(),
+    customerEmail: z.string().trim().email().max(200).optional().or(z.literal("")),
+    bookTitle: z.string().trim().min(1).max(300).optional(),
+    productName: z.string().trim().min(1).max(300).optional(),
+    amount: z.union([z.number().finite().nonnegative(), z.string().trim().min(1).max(32)]),
+    currency: z.string().trim().min(1).max(12).optional().default("SAR"),
+  }),
+});
+
+const pendingOrderEmailSchema = z.object({
+  orderId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  productName: z.string().trim().min(1).max(300),
+  amount: z.union([z.number().finite().nonnegative(), z.string().trim().min(1).max(32)]),
+  currency: z.string().trim().min(1).max(12).optional().default("SAR"),
+});
+
+const ticketReplyEmailSchema = z.object({
+  to: z.string().trim().email("البريد الإلكتروني للعميل غير صالح").max(200),
+  ticketId: z.string().trim().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/),
+  issue: z.string().trim().max(2000).optional(),
+  reply: z.string().trim().min(1, "نص الرد مطلوب").max(2000),
+  subject: z.string().trim().max(200).optional(),
+});
+
+const apiNewOrderEmailSchema = z.object({
+  orderId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  customerEmail: z.string().trim().email().max(200).optional().or(z.literal("")),
+  customerName: z.string().trim().max(100).optional(),
+  bookTitle: z.string().trim().min(1).max(300).optional(),
+  amount: z.union([z.number().finite().nonnegative(), z.string().trim().min(1).max(32)]).optional(),
+  currency: z.string().trim().min(1).max(12).optional().default("SAR"),
+});
+
+const apiOrderApprovedEmailSchema = z.object({
+  to: z.string().trim().email("بريد الزبون غير صالح").max(200),
+  orderId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  customerName: z.string().trim().max(100).optional(),
+  bookTitle: z.string().trim().max(300).optional(),
+  amount: z.union([z.number().finite().nonnegative(), z.string().trim().max(32)]).optional(),
+});
+
+const promoOfferEmailSchema = z.object({
+  offerTitle: z.string().trim().min(1, "عنوان العرض مطلوب").max(150),
+  offerDetails: z.string().trim().min(1, "تفاصيل العرض مطلوبة").max(2500),
+  recipients: z.array(z.string().trim().max(200)).min(1, "لا توجد إيميلات زبائن محفوظة").max(1000),
+});
+
+const verifyReceiptSchema = z.object({
+  imageBase64: z
+    .string()
+    .trim()
+    .min(1, "بيانات صورة الإيصال مطلوبة")
+    .max(8_000_000, "حجم صورة الإيصال يتجاوز الحد المسموح"),
+  mimeType: z
+    .string()
+    .trim()
+    .max(100)
+    .regex(/^image\/[a-zA-Z0-9.+-]+$/, "نوع صورة الإيصال غير مدعوم")
+    .optional(),
+  bookIds: z
+    .array(z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/))
+    .min(1)
+    .max(100)
+    .optional(),
+  couponCode: z.string().trim().max(64).nullable().optional(),
+  expectedAmount: z
+    .number()
+    .finite("المبلغ المتوقع غير صالح")
+    .nonnegative("المبلغ المتوقع غير صالح")
+    .optional(),
+  expectedCurrency: z
+    .string()
+    .trim()
+    .min(1, "العملة المتوقعة مطلوبة")
+    .max(10),
+  language: z.enum(["ar", "en"]).optional().default("ar"),
+});
+
+async function startServer() {
+  const app = express();
+  const PORT = 3000;
+  const isProduction = process.env.NODE_ENV === "production";
+
+  // Trust first proxy (Cloud Run / reverse proxy) for accurate client IP rate limiting
+  app.set("trust proxy", 1);
+
+  // 1. Security headers & CSP (compatible with AI Studio iframe, Google Fonts, and Firebase Auth/Firestore)
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: isProduction
+            ? ["'self'", "https://apis.google.com", "https://www.gstatic.com"]
+            : ["'self'", "'unsafe-inline'", "https://apis.google.com", "https://www.gstatic.com"],
+          styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+          fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
+          imgSrc: ["'self'", "data:", "blob:", "https:"],
+          connectSrc: [
+            "'self'",
+            "https://*.googleapis.com",
+            "https://*.firebaseio.com",
+            "https://*.firebaseapp.com",
+            "https://accounts.google.com",
+          ],
+          frameSrc: [
+            "'self'",
+            "https://*.firebaseapp.com",
+            "https://accounts.google.com",
+          ],
+          frameAncestors: [
+            "'self'",
+            "https://aistudio.google.com",
+            "https://*.google.com",
+            "https://*.googleusercontent.com",
+          ],
+          objectSrc: ["'none'"],
+          upgradeInsecureRequests: isProduction ? [] : null,
+        },
+      },
+      frameguard: false, // Handled via CSP frame-ancestors so AI Studio preview iframe works
+      crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" }, // Required for Firebase Google Sign-In popup
+      crossOriginEmbedderPolicy: false, // Allow HTTPS book cover images without CORP headers
+    })
+  );
+
+  // 2. Rate limiting for API endpoints against brute-force and flooding
+  const apiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 100, // Max 100 requests per IP per window
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "تم تجاوز الحد المسموح من الطلبات، حاول لاحقاً." },
+  });
+
+  app.use("/api/", apiLimiter);
+
+  const contactLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 5, // 5 attempts per IP per 15 minutes
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "تم تجاوز الحد المسموح للإرسال، يرجى المحاولة لاحقاً." },
+  });
+
+  // 3. Strict 10kb JSON body limit globally; allow up to 10mb only on base64 receipt verification
+  const defaultJsonParser = express.json({ limit: "10kb" });
+  const receiptJsonParser = express.json({ limit: "10mb" });
+  app.use((req, res, next) => {
+    if (req.path === "/api/gemini/verify-receipt") {
+      return receiptJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
+
+  // API routes FIRST
+  app.get("/api/health", (req, res) => {
+    res.json({ status: "ok" });
+  });
+
+  app.post("/api/session", verifySameOriginCsrf, (req, res) => {
+    const rawSessionId = crypto.randomBytes(32).toString("hex");
+    const signedToken = signSessionId(rawSessionId, Date.now());
+    res.cookie(SESSION_COOKIE_NAME, signedToken, sessionCookieOptions);
+    return res.status(200).json({ ok: true, expiresInMs: SESSION_MAX_AGE_MS });
+  });
+
+  app.get("/api/session", (req, res) => {
+    const rawCookie = readCookie(req, SESSION_COOKIE_NAME);
+    const verified = rawCookie ? verifySignedSessionToken(rawCookie) : null;
+    if (!verified) {
+      return res.status(200).json({ active: false });
+    }
+    return res.status(200).json({ active: true });
+  });
+
+  app.delete("/api/session", verifySameOriginCsrf, (req, res) => {
+    res.clearCookie(SESSION_COOKIE_NAME, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "none",
+      partitioned: true,
+      path: "/",
+    });
+    return res.status(200).json({ ok: true });
+  });
+
+  app.post("/api/contact", contactLimiter, (req, res) => {
+    const parsed = contactSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "يرجى التأكد من صحة البيانات المدخلة.",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const { name, email, message, website, elapsedMs } = parsed.data;
+
+    // Honeypot check: return apparent success so bots do not learn detection
+    if (website.trim().length > 0) {
+      return res.status(200).json({ ok: true });
+    }
+
+    // Timing & excessive link-spam checks
+    if (elapsedMs < 1500 || looksLikeLinkSpam(message)) {
+      return res.status(400).json({
+        error: "تعذر قبول الرسالة حالياً، يرجى المحاولة مرة أخرى.",
+      });
+    }
+
+    const safePayload = {
+      name: escapeHtml(name),
+      email: escapeHtml(email),
+      message: escapeHtml(message),
+    };
+
+    console.log("رسالة تواصل موثقة:", {
+      nameLength: safePayload.name.length,
+      messageLength: safePayload.message.length,
+    });
+
+    return res.status(200).json({ ok: true });
+  });
+
+  app.post("/api/gemini/verify-receipt", requireGoogleAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const parsed = verifyReceiptSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          accepted: false,
+          error: "بيانات غير صالحة",
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const { imageBase64, mimeType, bookIds, couponCode, expectedAmount, expectedCurrency, language } = parsed.data;
+
+      let authoritativeAmount = typeof expectedAmount === "number" ? expectedAmount : 0;
+
+      if (bookIds && bookIds.length > 0) {
+        const pricesSar = await Promise.all(bookIds.map((id) => fetchServerBookPriceSar(id)));
+        if (pricesSar.some((p) => p === null)) {
+          return res.status(400).json({
+            accepted: false,
+            error: "أحد الكتب المطلوبة غير موجود في المتجر.",
+          });
+        }
+        const subtotalSar = pricesSar.reduce<number>((sum, val) => sum + (val ?? 0), 0);
+        const currencyRate =
+          (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
+        const subtotalInCurrency = subtotalSar * currencyRate;
+        const discount = couponCode && req.bearerToken
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken)
+          : 0;
+        authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
+      } else if (typeof expectedAmount !== "number") {
+        return res.status(400).json({
+          accepted: false,
+          error: "يجب تحديد الكتب المطلوبة لحساب المبلغ الصحيح.",
+        });
+      }
+
+      const result = await verifyBankReceiptOnServer({
+        imageBase64,
+        mimeType,
+        expectedAmount: authoritativeAmount,
+        expectedCurrency,
+        language,
+      });
+
+      return res.json({
+        ...result,
+        status: result.accepted ? "pending" : "ai_rejected",
+        customerName: req.verifiedUser?.name,
+        customerEmail: req.verifiedUser?.email,
+      });
+    } catch (error: unknown) {
+      console.error("Gemini Verification Error:", error);
+      const errObj = error as { status?: number; statusCode?: number; message?: string };
+      const rawStatus = errObj?.status ?? errObj?.statusCode;
+      const status = typeof rawStatus === "number" && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+      return res.status(status).json({
+        accepted: false,
+        error: errObj?.message || "Error communicating with AI verification service",
+      });
+    }
+  });
+
+  app.post("/api/orders/:id/approve", verifyAdminBearerToken, async (req, res) => {
+    const paramsParsed = approveOrderParamsSchema.safeParse(req.params);
+    if (!paramsParsed.success) {
+      return res.status(400).json({ error: "معرّف الطلب غير صالح" });
+    }
+
+    const bodyParsed = approveOrderNotifySchema.safeParse(req.body ?? {});
+    if (!bodyParsed.success) {
+      return res.status(400).json({
+        error: "بيانات الإشعار غير صالحة",
+        details: bodyParsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const notifyResult = await onOrderApproved({
+      id: paramsParsed.data.id,
+      customerName: bodyParsed.data.customerName,
+      email: bodyParsed.data.email || undefined,
+      notificationSent: bodyParsed.data.notificationSent,
+    });
+
+    return res.status(200).json({ ok: true, status: "approved", notifyResult });
+  });
+
+  const handleTicketEmailNotification = async (req: Request, res: Response) => {
+    const parsed = ticketEmailSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        error: "نص التذكرة مطلوب",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const notifyResult = await onSupportTicketCreated({
+      ticketId: parsed.data.ticketId,
+      customerEmail: parsed.data.customerEmail,
+      issue: parsed.data.issue,
+      createdAt: parsed.data.createdAt,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      message: "تم إرسال الإشعار إلى البريد الإلكتروني.",
+      notifyResult,
+    });
+  };
+
+  app.post("/api/notifications/ticket-email", contactLimiter, handleTicketEmailNotification);
+
+  app.post("/api/notifications/owner-email", contactLimiter, async (req: Request, res: Response) => {
+    if (req.body?.type === "pending_order") {
+      const parsedOrder = ownerPendingOrderSchema.safeParse(req.body);
+      if (!parsedOrder.success) {
+        return res.status(400).json({
+          ok: false,
+          error: "بيانات إشعار الطلب غير صالحة",
+          details: parsedOrder.error.flatten().fieldErrors,
+        });
+      }
+
+      const { order } = parsedOrder.data;
+      const notifyResult = await notifyPendingOrderByEmail({
+        id: order.id,
+        customerName: order.customerName || order.customerEmail || "عميل",
+        customerEmail: order.customerEmail || "-",
+        productName: order.bookTitle || order.productName || "منتج رقمي",
+        amount: order.amount,
+        currency: order.currency,
+      });
+
+      return res.status(200).json({
+        ok: true,
+        message: "تم إرسال الإشعار إلى البريد الإلكتروني.",
+        notifyResult,
+      });
+    }
+
+    return handleTicketEmailNotification(req, res);
+  });
+
+  app.post("/api/notifications/ticket-reply-email", contactLimiter, async (req: Request, res: Response) => {
+    const parsed = ticketReplyEmailSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        error: "بيانات بريد الرد على التذكرة غير صالحة",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const notifyResult = await sendTicketReplyEmail({
+      to: parsed.data.to,
+      ticketId: parsed.data.ticketId,
+      issue: parsed.data.issue,
+      reply: parsed.data.reply,
+      subject: parsed.data.subject,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      message: `تم الرد على رقم التذكرة ${parsed.data.ticketId}`,
+      notifyResult,
+    });
+  });
+
+  app.post(
+    "/api/notifications/pending-order-email",
+    requireGoogleAuth,
+    contactLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = pendingOrderEmailSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          ok: false,
+          error: "بيانات إشعار الطلب غير صالحة",
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const notifyResult = await notifyPendingOrderByEmail({
+        id: parsed.data.orderId,
+        customerName: req.verifiedUser?.name || "عميل",
+        customerEmail: req.verifiedUser?.email || "-",
+        productName: parsed.data.productName,
+        amount: parsed.data.amount,
+        currency: parsed.data.currency,
+      });
+
+      return res.status(200).json({ ok: true, notifyResult });
+    }
+  );
+
+  // Unified /api/email/* endpoints
+  app.post("/api/email/new-ticket", contactLimiter, handleTicketEmailNotification);
+
+  app.post("/api/email/new-order", contactLimiter, async (req: Request, res: Response) => {
+    const parsed = apiNewOrderEmailSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        message: "بيانات الطلب غير صالحة",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const notifyResult = await notifyPendingOrderByEmail({
+      id: parsed.data.orderId,
+      customerName: parsed.data.customerName || parsed.data.customerEmail || "عميل",
+      customerEmail: parsed.data.customerEmail || "-",
+      productName: parsed.data.bookTitle || "منتج رقمي",
+      amount: parsed.data.amount ?? "-",
+      currency: parsed.data.currency,
+    });
+
+    return res.status(200).json({ ok: true, notifyResult });
+  });
+
+  app.post("/api/email/order-approved", contactLimiter, async (req: Request, res: Response) => {
+    const parsed = apiOrderApprovedEmailSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        message: "بريد الزبون غير متوفر أو غير صالح",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const notifyResult = await onOrderApproved({
+      id: parsed.data.orderId,
+      email: parsed.data.to,
+      customerName: parsed.data.customerName,
+      bookTitle: parsed.data.bookTitle,
+      amount: parsed.data.amount,
+      notificationSent: false,
+    });
+
+    return res.status(200).json({ ok: true, notifyResult });
+  });
+
+  app.post("/api/email/ticket-reply", contactLimiter, async (req: Request, res: Response) => {
+    const parsed = ticketReplyEmailSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        message: "بيانات الرد ناقصة أو غير صالحة",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const notifyResult = await sendTicketReplyEmail({
+      to: parsed.data.to,
+      ticketId: parsed.data.ticketId,
+      issue: parsed.data.issue,
+      reply: parsed.data.reply,
+      subject: parsed.data.subject,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      message: `تم الرد على رقم التذكرة ${parsed.data.ticketId}`,
+      notifyResult,
+    });
+  });
+
+  app.post("/api/email/promo-offer", contactLimiter, async (req: Request, res: Response) => {
+    const parsed = promoOfferEmailSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        message: "يرجى إدخال عنوان العرض وتفاصيله ووجود بريد زبون واحد على الأقل.",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const notifyResult = await sendPromoOfferEmails({
+      offerTitle: parsed.data.offerTitle,
+      offerDetails: parsed.data.offerDetails,
+      recipients: parsed.data.recipients,
+    });
+
+    if (notifyResult.count === 0) {
+      return res.status(400).json({
+        ok: false,
+        message: "لا توجد إيميلات زبائن محفوظة",
+      });
+    }
+
+    return res.status(200).json({
+      ok: notifyResult.sent,
+      count: notifyResult.count,
+      message: notifyResult.sent
+        ? `تم إرسال إشعار العرض الجديد إلى ${notifyResult.count} بريد بنجاح.`
+        : notifyResult.reason || notifyResult.error || "تعذر إرسال البريد الإلكتروني.",
+      notifyResult,
+    });
+  });
+
+  // Vite middleware for development
+  if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    // In production, server.cjs is in the dist folder, and we run from root.
+    const distPath = path.resolve(process.cwd(), "dist");
+    
+    // Serve static files from dist
+    app.use(express.static(distPath));
+    
+    // SPA fallback: Serve index.html for ALL other routes in production
+    // For Express 5, use *all for catch-all
+    app.get("*all", (req, res) => {
+      // Logic for SPA: send index.html if file not found
+      const indexPath = path.join(distPath, "index.html");
+      res.sendFile(indexPath, (err) => {
+        if (err) {
+          console.error(`Error serving index.html from ${indexPath}. Error:`, err);
+          if (!res.headersSent) {
+            res.status(500).send("Server Error: Missing index.html");
+          }
+        }
+      });
+    });
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on http://0.0.0.0:${PORT} in ${process.env.NODE_ENV || 'development'} mode`);
+  });
+}
+
+startServer();

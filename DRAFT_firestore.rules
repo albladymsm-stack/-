@@ -1,0 +1,396 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -- Helpers --
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isFounder() {
+      return isSignedIn() && 
+        request.auth.token.email != null && 
+        request.auth.token.email.lower() == 'albladymsm@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isManager() {
+      return isSignedIn() && 
+        request.auth.token.email != null && 
+        request.auth.token.email.lower() == 'bjh788822@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isNotBanned() {
+      return isFounder() ||
+             !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+             (
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isBanned', false) != true &&
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('emailBanned', false) != true &&
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('deviceBanned', false) != true
+             );
+    }
+
+    function isEmailAdmin() {
+      return isFounder() || (isManager() && isNotBanned());
+    }
+
+    function isAdmin() {
+      return isEmailAdmin() || (isSignedIn() && request.auth.token.email_verified == true && isNotBanned() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOrderOwner(userId) {
+      return isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    match /test/connection {
+      allow read: if true;
+    }
+
+    // -- Collection: Users --
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      
+      allow create: if isOwner(userId) && 
+        isValidUser(incoming()) &&
+        incoming().ownedBookIds.size() == 0 &&
+        (!('isBanned' in incoming()) || incoming().isBanned == false) &&
+        (!('emailBanned' in incoming()) || incoming().emailBanned == false) &&
+        (!('deviceBanned' in incoming()) || incoming().deviceBanned == false) &&
+        (incoming().isAdmin == (incoming().email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']));
+
+      allow update: if (isOwner(userId) || isAdmin()) && 
+        isValidUser(incoming()) && (
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownedBookIds', 'isAdmin', 'isBanned', 'bannedAt', 'emailBanned', 'deviceBanned']) &&
+            !((incoming().get('isBanned', false) == true || incoming().get('emailBanned', false) == true || incoming().get('deviceBanned', false) == true) && (userId == request.auth.uid || existing().email.lower() == 'albladymsm@gmail.com')) &&
+            !(incoming().get('isAdmin', true) == false && existing().email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']) &&
+            !(incoming().diff(existing()).affectedKeys().hasAny(['isBanned', 'bannedAt', 'emailBanned', 'deviceBanned']) && existing().email.lower() == 'bjh788822@gmail.com' && !isFounder())
+          ) ||
+          (isOwner(userId) && (isFounder() || (existing().get('isBanned', false) != true && existing().get('emailBanned', false) != true && existing().get('deviceBanned', false) != true)) && (
+            (incoming().diff(existing()).affectedKeys().hasOnly(['email'])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly(['wishlist'])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly(['deviceId'])) ||
+            (incoming().isAdmin == true && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isAdmin'])) ||
+            (!isFounder() && incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'bannedAt']) && incoming().isBanned == true)
+          ))
+        );
+
+      function isValidUser(data) {
+        return data.keys().hasAll(['email', 'ownedBookIds']) &&
+               data.email is string && data.email.size() <= 200 &&
+               data.ownedBookIds is list && data.ownedBookIds.size() <= 1000 &&
+               (!('wishlist' in data) || (data.wishlist is list && data.wishlist.size() <= 100)) &&
+               (!('isBanned' in data) || (data.isBanned is bool)) &&
+               (!('emailBanned' in data) || (data.emailBanned is bool)) &&
+               (!('deviceBanned' in data) || (data.deviceBanned is bool)) &&
+               (!('deviceId' in data) || (data.deviceId == null || (data.deviceId is string && data.deviceId.size() <= 128))) &&
+               (!('bannedAt' in data) || (data.bannedAt == null || (data.bannedAt is string && data.bannedAt.size() <= 64)));
+      }
+
+      // -- Subcollection: Cart --
+      match /cart/{cartId} {
+        allow get, list, delete: if isOwner(userId) || isAdmin();
+        allow create, update: if ((isOwner(userId) && isNotBanned()) || isAdmin()) && isValidCart(incoming());
+        
+        function isValidCart(data) {
+          return data.items is list && data.items.size() <= 100 &&
+                 (!('updatedAt' in data) || (data.updatedAt == request.time || data.updatedAt == null));
+        }
+      }
+    }
+
+    // -- Collection: Orders --
+    match /orders/{orderId} {
+      allow get: if isOrderOwner(existing().userId);
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() && 
+        isNotBanned() &&
+        isValidOrder(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if (isAdmin() || (isSignedIn() && isNotBanned() && existing().userId == request.auth.uid)) && 
+        isValidOrder(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'isReviewed', 'notificationSent', 'approvedAt'])) ||
+          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['downloadedBookIds', 'isReviewed', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin();
+
+      function isValidOrder(data) {
+        return data.keys().hasAll(['userId', 'customerName', 'customerEmail', 'bookIds', 'total', 'currency', 'paymentMethod', 'status', 'createdAt', 'updatedAt']) &&
+               data.userId is string &&
+               data.customerName is string && data.customerName.size() <= 100 &&
+               data.customerEmail is string && data.customerEmail.size() <= 200 &&
+               data.bookIds is list && data.bookIds.size() >= 1 &&
+               data.total is number && data.total > 0 &&
+               (!('subtotal' in data) || (data.subtotal is number)) &&
+               (!('discountAmount' in data) || (data.discountAmount is number)) &&
+               (!('couponCode' in data) || (data.couponCode is string || data.couponCode == null)) &&
+               (!('phone' in data) || (data.phone == null || (data.phone is string && data.phone.size() <= 30))) &&
+               (!('notificationSent' in data) || (data.notificationSent is bool)) &&
+               (!('approvedAt' in data) || (data.approvedAt == null || (data.approvedAt is string && data.approvedAt.size() <= 64))) &&
+               data.currency is string &&
+               data.paymentMethod in ['card', 'bank'] &&
+               data.status in ['pending', 'approved', 'rejected'] &&
+               (!('downloadedBookIds' in data) || (data.downloadedBookIds is list && data.downloadedBookIds.size() <= 100)) &&
+               (!('isReviewed' in data) || (data.isReviewed is bool));
+      }
+    }
+
+    // -- Collection: Books --
+    match /books/{bookId} {
+      allow read, get, list: if true;
+      allow create: if isAdmin() && isValidId(bookId) && isValidBook(incoming());
+      allow update: if isAdmin() && isValidId(bookId) && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['price', 'originalPrice', 'category', 'saleEndDate', 'fileUrl', 'openInBrowser', 'unlimitedAccess', 'updatedAt', 'title', 'author', 'description', 'coverImage', 'isLuxury'])
+      );
+      allow delete: if isAdmin() && isValidId(bookId);
+      
+      function isValidBook(data) {
+        return data.keys().hasAll(['title', 'author', 'price', 'description', 'category', 'coverImage']) &&
+               data.title is string && data.title.size() <= 200 &&
+               data.author is string && data.author.size() <= 100 &&
+               data.price is number && data.price >= 0 &&
+               data.description is string && data.description.size() <= 2000 &&
+               (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() <= 1000)) &&
+               (!('originalPrice' in data) || (data.originalPrice == null || data.originalPrice is number)) &&
+               (!('saleEndDate' in data) || (data.saleEndDate == null || data.saleEndDate is string)) &&
+               (!('openInBrowser' in data) || (data.openInBrowser is bool)) &&
+               (!('unlimitedAccess' in data) || (data.unlimitedAccess is bool)) &&
+               (!('isLuxury' in data) || (data.isLuxury is bool)) &&
+               (!('updatedAt' in data) || (data.updatedAt == request.time || data.updatedAt == null));
+      }
+    }
+
+    // -- Admin Registration Secrets --
+    match /admin_registration/{code} {
+      allow get: if isSignedIn(); // Allow get if they know the code
+      allow list: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // -- Admin Lookups --
+    match /admins/{userId} {
+      allow read, get, list: if isSignedIn();
+      allow create: if isEmailAdmin() || (
+        isOwner(userId) && 
+        isNotBanned() &&
+        (
+          incoming().registrationCode != null && (
+            incoming().registrationCode == 'ADMIN2026' ||
+            exists(/databases/$(database)/documents/admin_registration/$(incoming().registrationCode)) ||
+            incoming().registrationCode == get(/databases/$(database)/documents/settings/site).data.adminCode
+          )
+        )
+      );
+      allow delete: if (isFounder() && userId != request.auth.uid && (!exists(/databases/$(database)/documents/users/$(userId)) || !(get(/databases/$(database)/documents/users/$(userId)).data.email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']))) || (isOwner(userId) && !isFounder() && !isManager());
+      allow update: if (isEmailAdmin() && (isFounder() || isOwner(userId))) || (isOwner(userId) && isNotBanned() && incoming().registrationCode == 'ADMIN2026');
+    }
+
+    // -- Collection: Notifications --
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      
+      allow create: if isSignedIn() && 
+        isValidNotification(incoming()) &&
+        incoming().isRead == false &&
+        incoming().createdAt == request.time && (
+          // Admin can notify anyone
+          isAdmin() || 
+          // Users can notify admin
+          exists(/databases/$(database)/documents/admins/$(incoming().userId)) ||
+          incoming().userId == request.auth.uid // Can notify self
+        );
+
+      allow update: if isSignedIn() && request.auth.uid == resource.data.userId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['isRead']) &&
+        incoming().isRead == true;
+
+      function isValidNotification(data) {
+        return data.keys().hasAll(['userId', 'title', 'message', 'type', 'isRead', 'createdAt']) &&
+               data.userId is string &&
+               data.title is string && data.title.size() <= 200 &&
+               data.message is string && data.message.size() <= 1000 &&
+               data.type in ['order_placed', 'order_approved', 'order_rejected', 'admin_promoted'] &&
+               data.isRead is bool &&
+               (!('relatedId' in data) || (data.relatedId is string));
+      }
+    }
+
+    // -- Collection: Reviews --
+    match /reviews/{reviewId} {
+      allow get: if isAdmin() || (existing().status == 'approved');
+      allow list: if isAdmin() || (resource.data.status == 'approved');
+      
+      allow create: if isSignedIn() &&
+        isNotBanned() &&
+        isValidReview(incoming()) &&
+        (incoming().status == 'pending' || (isAdmin() && incoming().status == 'approved')) &&
+        incoming().createdAt == request.time;
+
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+
+      function isValidReview(data) {
+        return data.keys().hasAll(['userName', 'rating', 'comment', 'status', 'createdAt']) &&
+               data.userName is string && data.userName.size() <= 100 &&
+               data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+               data.comment is string && data.comment.size() <= 1000 &&
+               data.status in ['pending', 'approved', 'rejected'] &&
+               data.createdAt == request.time &&
+               (!('userId' in data) || (data.userId is string || data.userId == null));
+      }
+    }
+
+    // -- Collection: Book Ratings (Verified Purchasers Only, Zero PII) --
+    match /book_ratings/{ratingId} {
+      allow get: if isValidId(ratingId);
+      allow list: if true;
+
+      allow create: if isSignedIn() &&
+        isNotBanned() &&
+        isValidId(ratingId) &&
+        isValidBookRating(incoming()) &&
+        ratingId == incoming().bookId + '_' + request.auth.uid &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        hasPurchasedBook(incoming().bookId);
+
+      allow update: if isSignedIn() &&
+        isNotBanned() &&
+        isValidId(ratingId) &&
+        isValidBookRating(incoming()) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().bookId == existing().bookId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'comment', 'updatedAt']) &&
+        hasPurchasedBook(existing().bookId);
+
+      allow delete: if isValidId(ratingId) && (
+        (isSignedIn() && existing().userId == request.auth.uid) ||
+        isAdmin()
+      );
+
+      function hasPurchasedBook(bookId) {
+        return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+               bookId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.ownedBookIds;
+      }
+
+      function isValidBookRating(data) {
+        return data.keys().hasAll(['bookId', 'userId', 'userName', 'rating', 'createdAt', 'updatedAt']) &&
+               data.keys().hasOnly(['bookId', 'userId', 'userName', 'rating', 'comment', 'createdAt', 'updatedAt']) &&
+               isValidId(data.bookId) &&
+               isValidId(data.userId) &&
+               data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+               data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+               (!('comment' in data) || (data.comment is string && data.comment.size() <= 500)) &&
+               data.createdAt is timestamp &&
+               data.updatedAt is timestamp;
+      }
+    }
+
+    // -- Collection: Settings --
+    match /settings/{settingId} {
+      allow read: if (settingId == 'site') || isAdmin();
+      allow write: if isAdmin() && isValidSetting(incoming());
+      
+      function isValidSetting(data) {
+        return (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 100)) &&
+               (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+               (!('snapchat' in data) || (data.snapchat is string && data.snapchat.size() <= 500)) &&
+               (!('instagram' in data) || (data.instagram is string && data.instagram.size() <= 500)) &&
+               (!('tiktok' in data) || (data.tiktok is string && data.tiktok.size() <= 500)) &&
+               (!('subscriptionLink' in data) || (data.subscriptionLink is string && data.subscriptionLink.size() <= 1000)) &&
+               (!('adminCode' in data) || (data.adminCode is string && data.adminCode.size() <= 100)) &&
+               (!('updatedAt' in data) || (data.updatedAt == request.time || data.updatedAt == null));
+      }
+    }
+
+    // -- Collection: Coupons --
+    match /coupons/{couponId} {
+      allow get, list: if isSignedIn();
+      allow create: if isAdmin() && isValidCoupon(incoming());
+      allow update: if isSignedIn() && (
+        isAdmin() || (
+          isValidCoupon(incoming()) && 
+          incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) && 
+          incoming().usageCount == existing().usageCount + 1 && 
+          (incoming().updatedAt == request.time || !('updatedAt' in incoming()))
+        )
+      );
+      allow delete: if isAdmin();
+
+      function isValidCoupon(data) {
+        return data.keys().hasAll(['code', 'type', 'value', 'expiryDate', 'usageLimit', 'usageCount', 'active', 'createdAt']) &&
+               data.code is string && data.code.size() <= 50 &&
+               data.type in ['percentage', 'fixed'] &&
+               data.value is number && data.value > 0 &&
+               data.expiryDate is string &&
+               data.usageLimit is number &&
+               data.usageCount is number &&
+               data.active is bool &&
+               (data.createdAt is string || data.createdAt is timestamp);
+      }
+    }
+
+    // -- Collection: Banned Devices --
+    match /banned_devices/{deviceId} {
+      allow get: if isValidId(deviceId);
+      allow list: if isAdmin();
+
+      allow create, update: if isAdmin() &&
+        isValidId(deviceId) &&
+        isValidBannedDevice(incoming()) &&
+        !(incoming().get('userEmail', '').lower() == 'albladymsm@gmail.com') &&
+        !(incoming().get('userEmail', '').lower() == 'bjh788822@gmail.com' && !isFounder());
+
+      allow delete: if isAdmin() &&
+        isValidId(deviceId) &&
+        !(existing().get('userEmail', '').lower() == 'bjh788822@gmail.com' && !isFounder());
+
+      function isValidBannedDevice(data) {
+        return data.keys().hasAll(['deviceId', 'banned', 'bannedAt']) &&
+               data.deviceId == deviceId &&
+               isValidId(data.deviceId) &&
+               data.banned is bool &&
+               data.bannedAt is string && data.bannedAt.size() <= 64 &&
+               (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+               (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 200)) &&
+               (!('bannedBy' in data) || (data.bannedBy is string && data.bannedBy.size() <= 200));
+      }
+    }
+  }
+}

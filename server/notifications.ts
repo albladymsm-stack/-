@@ -1,0 +1,333 @@
+import nodemailer from "nodemailer";
+
+export const RECIPIENT_EMAILS = [
+  "albladymsm@gmail.com",
+  "bjh788822@gmail.com",
+];
+
+export interface ApprovedOrderNotificationInput {
+  id: string;
+  customerName?: string;
+  email?: string;
+  bookTitle?: string;
+  amount?: number | string;
+  notificationSent?: boolean;
+}
+
+export interface NotificationDispatchResult {
+  skipped?: boolean;
+  reason?: string;
+  sent: boolean;
+  channel?: "email";
+  error?: string;
+}
+
+function normalizeMailPassword(raw: string | undefined): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  const compact = trimmed.replace(/\s+/g, "");
+  // Google App Passwords are 16 chars often displayed in 4-character groups
+  if (/^[a-zA-Z0-9]{16}$/.test(compact)) {
+    return compact;
+  }
+  return trimmed;
+}
+
+function isPlaceholderCredential(val: string): boolean {
+  const lower = val.toLowerCase();
+  return (
+    !val ||
+    lower.includes("your_") ||
+    lower.includes("my_") ||
+    lower.includes("example") ||
+    lower.includes("ضع_") ||
+    lower.includes("changeme")
+  );
+}
+
+function getMailTransporter() {
+  const notifyUser = process.env.NOTIFY_EMAIL_USER?.trim() || "";
+  const notifyPass = normalizeMailPassword(process.env.NOTIFY_EMAIL_PASS);
+  if (
+    notifyUser &&
+    notifyPass &&
+    !isPlaceholderCredential(notifyUser) &&
+    !isPlaceholderCredential(notifyPass)
+  ) {
+    return {
+      sender: notifyUser,
+      transporter: nodemailer.createTransport({
+        service: "gmail",
+        auth: {
+          user: notifyUser,
+          pass: notifyPass,
+        },
+      }),
+    };
+  }
+
+  const host = process.env.SMTP_HOST?.trim() || "";
+  const user = process.env.SMTP_USER?.trim() || "";
+  const pass = normalizeMailPassword(process.env.SMTP_PASS);
+  if (
+    !user ||
+    !pass ||
+    isPlaceholderCredential(user) ||
+    isPlaceholderCredential(pass) ||
+    (host && isPlaceholderCredential(host))
+  ) {
+    return null;
+  }
+
+  if (!host) {
+    return {
+      sender: user,
+      transporter: nodemailer.createTransport({
+        service: "gmail",
+        auth: { user, pass },
+      }),
+    };
+  }
+
+  const port = Number(process.env.SMTP_PORT || 465);
+  return {
+    sender: user,
+    transporter: nodemailer.createTransport({
+      host,
+      port: Number.isFinite(port) && port > 0 ? port : 465,
+      secure: port === 465,
+      auth: { user, pass },
+    }),
+  };
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+export async function sendEmailOnlyAlert({
+  subject,
+  text,
+  to = RECIPIENT_EMAILS,
+  bcc,
+}: {
+  subject: string;
+  text: string;
+  to?: string | string[];
+  bcc?: string | string[];
+}): Promise<NotificationDispatchResult> {
+  const mailer = getMailTransporter();
+  if (!mailer) {
+    return {
+      skipped: true,
+      sent: false,
+      reason: "Email credentials are not configured",
+    };
+  }
+
+  const resolvedTo = to === "SELF" ? mailer.sender : to;
+
+  try {
+    await mailer.transporter.sendMail({
+      from: `"متجر كتب البرمجة" <${mailer.sender}>`,
+      to: resolvedTo,
+      ...(bcc ? { bcc } : {}),
+      subject: sanitizeHeaderValue(subject).slice(0, 200),
+      text,
+    });
+
+    return { sent: true, channel: "email" };
+  } catch (err: unknown) {
+    const errObj = err as { code?: string; responseCode?: number; message?: string };
+    const message = errObj?.message || "Failed to send email";
+    const isAuthFailure =
+      errObj?.code === "EAUTH" ||
+      errObj?.responseCode === 535 ||
+      message.includes("535") ||
+      message.toLowerCase().includes("invalid login");
+
+    if (isAuthFailure) {
+      console.warn(
+        "Email alert skipped: Gmail rejected credentials (535). Use a 16-char Google App Password for NOTIFY_EMAIL_PASS with 2-Step Verification enabled."
+      );
+      return {
+        sent: false,
+        skipped: true,
+        reason:
+          "فشل تسجيل الدخول للبريد المرسل (535): يرجى استخدام كلمة مرور التطبيقات (Gmail App Password) من إعدادات أمان جوجل وليس كلمة مرور الحساب العادية.",
+      };
+    }
+
+    console.warn("Email alert skipped due to transport error:", message);
+    return { sent: false, error: message };
+  }
+}
+
+/**
+ * Sends an order-approval email notification when an admin approves an order.
+ * Skips safely if notificationSent is already true or if email env vars are not configured.
+ */
+export async function onOrderApproved(
+  order: ApprovedOrderNotificationInput
+): Promise<NotificationDispatchResult> {
+  if (order.notificationSent) {
+    return {
+      skipped: true,
+      reason: "تم إرسال الإشعار مسبقاً",
+      sent: false,
+    };
+  }
+
+  if (!order.email?.trim()) {
+    return {
+      sent: false,
+      error: "لا يوجد بريد إلكتروني للعميل",
+    };
+  }
+
+  const safeOrderId = sanitizeHeaderValue(order.id).slice(0, 64);
+  const shortOrderId = safeOrderId.slice(-6).toUpperCase();
+  const safeCustomerName = sanitizeHeaderValue(
+    order.customerName || "عميلنا العزيز"
+  ).slice(0, 80);
+  const safeBookTitle = sanitizeHeaderValue(order.bookTitle || "").slice(0, 300);
+
+  return sendEmailOnlyAlert({
+    to: sanitizeHeaderValue(order.email),
+    subject: `تمت الموافقة على طلب الكتاب (${safeOrderId}) - متجر كتب البرمجة`,
+    text:
+      `مرحباً ${safeCustomerName}،\n\n` +
+      `تمت الموافقة على طلبك رقم #${shortOrderId} (${safeOrderId}) بنجاح.\n` +
+      (safeBookTitle ? `الكتاب: ${safeBookTitle}\n` : "") +
+      (order.amount !== undefined ? `المبلغ: ${order.amount} ر.س\n` : "") +
+      `\nيمكنك الآن تحميل كتبك من قسم "طلباتي" في متجر كتب البرمجة.\n\nشكراً لتسوقك معنا.`,
+  });
+}
+
+export interface SupportTicketNotificationInput {
+  ticketId?: string;
+  customerEmail?: string;
+  issue: string;
+  createdAt?: string;
+}
+
+export async function onSupportTicketCreated(
+  ticket: SupportTicketNotificationInput
+): Promise<NotificationDispatchResult> {
+  const safeTicketId = sanitizeHeaderValue(ticket.ticketId || "جديدة").slice(0, 64);
+  const safeCustomerEmail = sanitizeHeaderValue(ticket.customerEmail || "-").slice(0, 200);
+  const safeIssue = ticket.issue.trim().slice(0, 2000);
+  const dateDisplay = ticket.createdAt
+    ? sanitizeHeaderValue(ticket.createdAt).slice(0, 64)
+    : new Date().toISOString();
+
+  return sendEmailOnlyAlert({
+    to: RECIPIENT_EMAILS,
+    subject: `تذكرة دعم فني جديدة (${safeTicketId}) - متجر كتب البرمجة`,
+    text: `وصلت تذكرة دعم فني جديدة:\n\nرقم التذكرة: ${safeTicketId}\nبريد العميل: ${safeCustomerEmail}\nالتاريخ: ${dateDisplay}\nالمشكلة:\n${safeIssue}`,
+  });
+}
+
+export interface PendingOrderEmailInput {
+  id: string;
+  customerName: string;
+  customerEmail?: string;
+  productName: string;
+  amount: number | string;
+  currency?: string;
+}
+
+export async function notifyPendingOrderByEmail(
+  order: PendingOrderEmailInput
+): Promise<NotificationDispatchResult> {
+  const safeOrderId = sanitizeHeaderValue(order.id).slice(0, 64);
+  const safeCustomerName = sanitizeHeaderValue(order.customerName || "عميل").slice(0, 100);
+  const safeCustomerEmail = sanitizeHeaderValue(order.customerEmail || "-").slice(0, 200);
+  const safeProductName = sanitizeHeaderValue(order.productName || "منتج رقمي").slice(0, 300);
+  const safeCurrency = sanitizeHeaderValue(order.currency || "SAR").slice(0, 12);
+
+  return sendEmailOnlyAlert({
+    to: RECIPIENT_EMAILS,
+    subject: `طلب جديد بانتظار الموافقة (${safeOrderId}) - متجر كتب البرمجة`,
+    text: `يوجد طلب جديد بانتظار تأكيدك:\n\nرقم الطلب: ${safeOrderId}\nالعميل: ${safeCustomerName}\nالبريد: ${safeCustomerEmail}\nالمنتج: ${safeProductName}\nالمبلغ: ${order.amount} ${safeCurrency}`,
+  });
+}
+
+export interface TicketReplyEmailInput {
+  to: string;
+  ticketId: string;
+  issue?: string;
+  reply: string;
+  subject?: string;
+}
+
+export async function sendTicketReplyEmail(
+  input: TicketReplyEmailInput
+): Promise<NotificationDispatchResult> {
+  const safeTo = sanitizeHeaderValue(input.to);
+  if (!safeTo) {
+    return { sent: false, skipped: true, reason: "لا يوجد بريد إلكتروني للعميل" };
+  }
+
+  const safeTicketId = sanitizeHeaderValue(input.ticketId).slice(0, 64);
+  const safeSubject = sanitizeHeaderValue(
+    input.subject || `تم الرد على رقم التذكرة ${safeTicketId} - متجر كتب البرمجة`
+  ).slice(0, 200);
+  const safeIssue = (input.issue || "").trim().slice(0, 1500);
+  const safeReply = input.reply.trim().slice(0, 2000);
+
+  return sendEmailOnlyAlert({
+    to: safeTo,
+    subject: safeSubject,
+    text:
+      `مرحباً،\n\n` +
+      `تم الرد على رقم التذكرة ${safeTicketId} من قِبل صاحب متجر كتب البرمجة.\n\n` +
+      `رقم التذكرة: ${safeTicketId}\n` +
+      (safeIssue ? `مشكلتك:\n${safeIssue}\n\n` : "") +
+      `رد صاحب المتجر:\n${safeReply}\n\n` +
+      `يمكنك أيضاً متابعة التذكرة في صفحة "ردود التذاكر" داخل المتجر.`,
+  });
+}
+
+export interface PromoOfferEmailInput {
+  offerTitle: string;
+  offerDetails: string;
+  recipients: string[];
+}
+
+export async function sendPromoOfferEmails(
+  input: PromoOfferEmailInput
+): Promise<NotificationDispatchResult & { count?: number }> {
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const cleanList = Array.from(
+    new Set(
+      (Array.isArray(input.recipients) ? input.recipients : [])
+        .map((e) => sanitizeHeaderValue(String(e || "")).toLowerCase())
+        .filter((e) => emailRegex.test(e))
+    )
+  );
+
+  if (cleanList.length === 0) {
+    return {
+      sent: false,
+      skipped: true,
+      count: 0,
+      reason: "لا توجد إيميلات زبائن محفوظة",
+    };
+  }
+
+  const safeTitle = sanitizeHeaderValue(input.offerTitle || "عرض خاص").slice(0, 150);
+  const safeDetails = String(input.offerDetails || "-").trim().slice(0, 2500);
+
+  const result = await sendEmailOnlyAlert({
+    to: "SELF",
+    bcc: cleanList,
+    subject: `عرض جديد في متجر كتب البرمجة: ${safeTitle}`,
+    text: `يوجد عرض جديد الآن في متجر كتب البرمجة!\n\nالعنوان: ${safeTitle}\nالتفاصيل:\n${safeDetails}`,
+  });
+
+  return {
+    ...result,
+    count: cleanList.length,
+  };
+}
