@@ -104,9 +104,7 @@ export async function verifyBankReceiptOnServer(params: {
     ? `${configuredIban} (أو الحساب البديل للمتجر: ${DEFAULT_BANK_IBAN} / رقم الحساب ${DEFAULT_BANK_ACCOUNT_NUMBER})`
     : `${DEFAULT_BANK_IBAN} (أو رقم الحساب: ${DEFAULT_BANK_ACCOUNT_NUMBER})`;
 
-  const prompt =
-    language === "ar"
-      ? `أنت مساعد فحص إيصالات تحويل بنكي. افحص الصورة بشكل عملي وميسّر دون تدقيق مفرط في التفاصيل الشكلية البسيطة، لأن صاحب المتجر سيؤكد وصول المبلغ بنفسه:
+  const prompt = `أنت مساعد فحص إيصالات تحويل بنكي. افحص الصورة بشكل عملي وميسّر دون تدقيق مفرط في التفاصيل الشكلية البسيطة، لأن صاحب المتجر سيؤكد وصول المبلغ بنفسه:
 
 البيانات المرجعية للتحقق:
 - وقت إنشاء الطلب الآن (UTC/ISO): ${orderCreatedAtISO}
@@ -121,23 +119,7 @@ export async function verifyBankReceiptOnServer(params: {
 4. within30Minutes: هل وقت التحويل الظاهر في الإيصال قريب من وقت إنشاء الطلب بفارق لا يتجاوز 30 دقيقة (قبل أو بعد وقت الطلب بـ 30 دقيقة)؟ إذا لم يظهر وقت/ساعة في الإيصال وكان التاريخ منطقياً لليوم، لا تشدد كثيراً واجعلها true ما لم يكن الوقت أو التاريخ بعيداً بوضوح عن 30 دقيقة.
 5. extractedAmount: المبلغ الرقمي المستخرج من الإيصال.
 6. transactionId: رقم المرجع أو العملية إن وُجد.
-7. note: اكتب ملاحظة مختصرة وواضحة بالعربية توضح سبب القبول المبدئي أو الرفض.`
-      : `You are a practical bank transfer receipt verification assistant. Inspect the image sensibly without overly strict nitpicking on minor formatting, because the store owner will also confirm arrival:
-
-Reference Data:
-- Order Created At (UTC/ISO): ${orderCreatedAtISO}
-- Expected Amount: ${expectedAmount} ${expectedCurrency}
-- Expected Bank IBAN / Account: ${ibanCandidates}
-- Beneficiary Name (if shown): ${configuredName}
-
-Rules:
-1. isTransferReceipt: Does the image look like a bank transfer receipt? (false if unrelated/random image).
-2. amountMatches: Does the transferred amount match ${expectedAmount} ${expectedCurrency} (or very close without a clear shortfall)?
-3. accountMatches: Does the recipient IBAN/account number or beneficiary name match ${configuredName} / store IBAN?
-4. within30Minutes: Is the transfer time within +-30 minutes of ${orderCreatedAtISO}? If no time is visible and the date is reasonable for today, set true unless clearly older/far from 30 minutes.
-5. extractedAmount: Numeric amount shown on receipt.
-6. transactionId: Reference/transaction ID if visible.
-7. note: Short, clear note explaining the reason.`;
+7. note: اكتب ملاحظة مختصرة وواضحة باللغة العربية فقط توضح سبب القبول المبدئي أو سبب الرفض بدقة (مثل عدم تطابق المبلغ أو بيانات الحساب أو انتهاء الوقت).`;
 
   const response = await withRetry(() =>
     ai.models.generateContent({
@@ -185,8 +167,14 @@ Rules:
     note?: string;
   };
 
+  const isTransferReceipt = Boolean(raw.isTransferReceipt);
   let amountMatches = Boolean(raw.amountMatches);
-  let note = raw.note || (language === "ar" ? "تم فحص الإيصال" : "Receipt inspected");
+  const accountMatches = Boolean(raw.accountMatches);
+  const within30Minutes = Boolean(raw.within30Minutes);
+
+  const rawNote = (raw.note || "").trim();
+  const hasArabicText = /[\u0600-\u06FF]/.test(rawNote);
+  let note = hasArabicText ? rawNote : "تم فحص الإيصال.";
 
   if (
     typeof raw.extractedAmount === "number" &&
@@ -194,25 +182,49 @@ Rules:
     expectedAmount - raw.extractedAmount > 1
   ) {
     amountMatches = false;
-    note =
-      language === "ar"
-        ? `المبلغ المستخرج (${raw.extractedAmount}) أقل من المبلغ المطلوب (${expectedAmount} ${expectedCurrency})`
-        : `Extracted amount (${raw.extractedAmount}) is less than expected (${expectedAmount} ${expectedCurrency})`;
+    note = `المبلغ المستخرج (${raw.extractedAmount}) أقل من المبلغ المطلوب (${expectedAmount} ${expectedCurrency}).`;
   }
 
   const accepted =
-    Boolean(raw.isTransferReceipt) &&
+    isTransferReceipt &&
     amountMatches &&
-    Boolean(raw.accountMatches) &&
-    Boolean(raw.within30Minutes);
+    accountMatches &&
+    within30Minutes;
+
+  if (!accepted) {
+    const reasons: string[] = [];
+    if (!isTransferReceipt) {
+      reasons.push("الصورة المرفقة لا تبدو كإيصال تحويل بنكي صحيح");
+    }
+    if (!amountMatches && !(typeof raw.extractedAmount === "number" && expectedAmount - raw.extractedAmount > 1)) {
+      reasons.push(`عدم تطابق المبلغ مع قيمة الطلب (${expectedAmount} ${expectedCurrency})`);
+    }
+    if (!accountMatches) {
+      reasons.push("عدم تطابق بيانات الحساب البنكي أو الآيبان أو اسم المستفيد");
+    }
+    if (!within30Minutes) {
+      reasons.push("وقت أو تاريخ التحويل خارج المدة المسموح بها (30 دقيقة)");
+    }
+
+    if (!hasArabicText) {
+      note = reasons.length > 0
+        ? reasons.join("، ") + "."
+        : "تم رفض الإيصال لعدم تطابق بيانات التحويل مع الطلب.";
+    }
+  } else if (!hasArabicText) {
+    note = "تم التحقق من الإيصال مبدئياً بنجاح وبانتظار اعتماد الإدارة.";
+  }
+
+  // Keep unused variable lint-clean if needed
+  void language;
 
   return {
     accepted,
     isValid: accepted,
-    isTransferReceipt: Boolean(raw.isTransferReceipt),
+    isTransferReceipt,
     amountMatches,
-    accountMatches: Boolean(raw.accountMatches),
-    within30Minutes: Boolean(raw.within30Minutes),
+    accountMatches,
+    within30Minutes,
     amount: raw.extractedAmount,
     currency: expectedCurrency,
     transactionId: raw.transactionId,

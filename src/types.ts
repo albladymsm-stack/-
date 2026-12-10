@@ -51,9 +51,11 @@ export interface Order {
   couponCode?: string;
   currency: Currency;
   paymentMethod: "card" | "bank";
-  status: "pending" | "approved" | "rejected" | "ai_rejected";
+  status: "pending" | "pending_manual_review" | "approved" | "rejected" | "ai_rejected";
   transactionId?: string;
   aiNote?: string;
+  rejectionReason?: string;
+  manualReviewReason?: string;
   receiptImage?: string | null;
   phone?: string;
   notificationSent?: boolean;

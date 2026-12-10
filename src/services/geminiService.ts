@@ -1,7 +1,7 @@
 export interface ReceiptVerificationResult {
   accepted: boolean;
   isValid: boolean;
-  status?: "pending" | "ai_rejected";
+  status?: "pending" | "pending_manual_review" | "rejected" | "ai_rejected";
   isTransferReceipt?: boolean;
   amountMatches?: boolean;
   accountMatches?: boolean;
@@ -50,7 +50,7 @@ export async function verifyBankReceipt(
   });
 
   if (!response.ok) {
-    let errorMessage = "Error communicating with AI verification service";
+    let errorMessage = "تعذر الاتصال بخدمة الفحص الذكي حالياً.";
     try {
       const errorData = (await response.json()) as { error?: string; message?: string };
       if (errorData?.error || errorData?.message) {

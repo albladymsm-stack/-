@@ -130,7 +130,7 @@ service cloud.firestore {
         isNotBanned() &&
         isValidOrder(incoming()) &&
         incoming().userId == request.auth.uid &&
-        incoming().status in ['pending', 'ai_rejected'] &&
+        incoming().status in ['pending', 'pending_manual_review', 'rejected', 'ai_rejected'] &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -158,12 +158,14 @@ service cloud.firestore {
                (!('phone' in data) || (data.phone == null || (data.phone is string && data.phone.size() <= 30))) &&
                (!('transactionId' in data) || (data.transactionId == null || (data.transactionId is string && data.transactionId.size() <= 128))) &&
                (!('aiNote' in data) || (data.aiNote == null || (data.aiNote is string && data.aiNote.size() <= 500))) &&
+               (!('rejectionReason' in data) || (data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 500))) &&
+               (!('manualReviewReason' in data) || (data.manualReviewReason == null || (data.manualReviewReason is string && data.manualReviewReason.size() <= 500))) &&
                (!('receiptImage' in data) || (data.receiptImage == null || (data.receiptImage is string && data.receiptImage.size() <= 400000))) &&
                (!('notificationSent' in data) || (data.notificationSent is bool)) &&
                (!('approvedAt' in data) || (data.approvedAt == null || (data.approvedAt is string && data.approvedAt.size() <= 64))) &&
                data.currency is string && data.currency.size() <= 10 &&
                data.paymentMethod in ['card', 'bank'] &&
-               data.status in ['pending', 'approved', 'rejected', 'ai_rejected'] &&
+               data.status in ['pending', 'pending_manual_review', 'approved', 'rejected', 'ai_rejected'] &&
                (!('downloadedBookIds' in data) || (data.downloadedBookIds is list && data.downloadedBookIds.size() <= 100)) &&
                (!('isReviewed' in data) || (data.isReviewed is bool));
       }

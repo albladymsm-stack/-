@@ -36,6 +36,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
   const [receiptImage, setReceiptImage] = useState<File | null>(null);
   const [isVerifyingReceipt, setIsVerifyingReceipt] = useState(false);
   const [aiRejectionMessage, setAiRejectionMessage] = useState("");
+  const [savedOrderStatus, setSavedOrderStatus] = useState<"pending" | "pending_manual_review">("pending");
   const [couponInput, setCouponInput] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
@@ -61,6 +62,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
       }
       setCardError("");
       setAiRejectionMessage("");
+      setSavedOrderStatus("pending");
       setReceiptImage(null);
       setCouponInput("");
       setAppliedCoupon(null);
@@ -119,12 +121,12 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        showToast(language === 'ar' ? "حجم الصورة كبير جداً (الأقصى 5 ميجا)" : "File too large (max 5MB)", "error");
+        showToast("حجم الصورة كبير جداً (الحد الأقصى 5 ميجابايت).", "error");
         return;
       }
       setAiRejectionMessage("");
       setReceiptImage(file);
-      showToast(t.checkout.uploadSuccess, "success");
+      showToast("تم إرفاق صورة الإيصال بنجاح.", "success");
     }
   };
 
@@ -210,7 +212,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
       const snapshot = await getDocs(q);
       
       if (snapshot.empty) {
-        showToast(language === 'ar' ? "كود الخصم غير صحيح أو منتهي" : "Invalid or expired coupon", "error");
+        showToast("كود الخصم غير صحيح أو منتهي الصلاحية.", "error");
         setAppliedCoupon(null);
         return;
       }
@@ -219,23 +221,23 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
       
       // Check expiry
       if (new Date(couponData.expiryDate) < new Date()) {
-        showToast(language === 'ar' ? "هذا الكود منتهي الصلاحية" : "This coupon has expired", "error");
+        showToast("هذا الكود منتهي الصلاحية.", "error");
         setAppliedCoupon(null);
         return;
       }
 
       // Check usage limit
       if (couponData.usageLimit > 0 && couponData.usageCount >= couponData.usageLimit) {
-        showToast(language === 'ar' ? "وصل هذا الكود للحد الأقصى للاستخدام" : "Usage limit reached for this coupon", "error");
+        showToast("وصل هذا الكود للحد الأقصى للاستخدام.", "error");
         setAppliedCoupon(null);
         return;
       }
 
       setAppliedCoupon(couponData);
-      showToast(language === 'ar' ? "تم تطبيق الخصم بنجاح" : "Coupon applied successfully", "success");
+      showToast("تم تطبيق كود الخصم بنجاح.", "success");
     } catch (error) {
       console.error("Coupon validation error:", error);
-      showToast(language === 'ar' ? "حدث خطأ أثناء التحقق من الكوبون" : "Error validating coupon", "error");
+      showToast("حدث خطأ أثناء التحقق من كود الخصم.", "error");
     } finally {
       setIsValidatingCoupon(false);
     }
@@ -305,6 +307,42 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
     });
   };
 
+  const formatAiFailureReasonInArabic = (aiErr: unknown): string => {
+    const rawMsg = aiErr instanceof Error ? aiErr.message : String(aiErr || "");
+    const lower = rawMsg.toLowerCase();
+
+    if (lower.includes("gemini_api_key") || lower.includes("not configured") || lower.includes("api key")) {
+      return "تعذر الفحص الآلي بسبب عدم توفر مفتاح خدمة الذكاء الاصطناعي، يرجى المراجعة اليدوية.";
+    }
+    if (
+      lower.includes("failed to fetch") ||
+      lower.includes("network") ||
+      lower.includes("timeout") ||
+      lower.includes("econnreset") ||
+      lower.includes("load failed")
+    ) {
+      return "تعذر الفحص الآلي بسبب خطأ في الاتصال بالشبكة، يرجى المراجعة اليدوية.";
+    }
+    if (lower.includes("429") || lower.includes("quota") || lower.includes("resource_exhausted")) {
+      return "تعذر الفحص الآلي بسبب تجاوز حد الطلبات المؤقت، يرجى المراجعة اليدوية.";
+    }
+    if (lower.includes("500") || lower.includes("502") || lower.includes("503") || lower.includes("504")) {
+      return "تعذر الفحص الآلي بسبب عطل مؤقت في خدمة الذكاء الاصطناعي، يرجى المراجعة اليدوية.";
+    }
+    if (/[\u0600-\u06FF]/.test(rawMsg)) {
+      return `تعذر إتمام الفحص الآلي (${rawMsg.slice(0, 180)})، يرجى المراجعة اليدوية.`;
+    }
+    return "تعذر الاتصال بخدمة الفحص الذكي حالياً، تم تحويل الطلب للمراجعة اليدوية.";
+  };
+
+  const formatArabicRejectionReason = (rawNote?: string): string => {
+    const cleaned = (rawNote || "").trim();
+    if (cleaned && /[\u0600-\u06FF]/.test(cleaned)) {
+      return cleaned.slice(0, 480);
+    }
+    return "تم رفض الإيصال لعدم تطابق المبلغ أو بيانات التحويل البنكي مع الطلب.";
+  };
+
   const handleOrderSubmission = (orderFormData: {
     customerEmail: string;
     receiptImage: File | null;
@@ -313,38 +351,24 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
     if (!orderFormData.receiptImage) {
       return {
         success: false,
-        message:
-          language === "ar"
-            ? "يرجى إرفاق صورة إيصال التحويل لإتمام الطلب."
-            : "Please attach the bank transfer receipt image to complete your order.",
+        message: "يرجى إرفاق صورة إيصال التحويل لإتمام الطلب.",
       };
     }
 
     if (!orderFormData.agreedToTerms) {
       return {
         success: false,
-        message:
-          language === "ar"
-            ? "يرجى الموافقة على الشروط والأحكام أولاً."
-            : "Please agree to the terms and conditions first.",
+        message: "يرجى الموافقة على الشروط والأحكام أولاً.",
       };
     }
 
-    const orderStatus = "pending" as const;
-    const confirmationMessage =
-      language === "ar"
-        ? "طلبك قيد الانتظار حالياً لمراجعة الحوالة. سيتم إرسال تفاصيل المنتج إلى بريدك الإلكتروني فور الموافقة على الطلب."
-        : "Your order is currently pending bank transfer review. Product details will be sent to your email once your order is approved.";
-
     return {
       success: true,
-      status: orderStatus,
+      status: "pending" as const,
       email: orderFormData.customerEmail,
-      title:
-        language === "ar"
-          ? "تم استلام طلبك بنجاح (قيد الانتظار)"
-          : "Order Received (Pending Review)",
-      message: confirmationMessage,
+      title: "تم استلام طلبك بنجاح (قيد الانتظار)",
+      message:
+        "طلبك قيد الانتظار حالياً لمراجعة الحوالة. سيتم إرسال تفاصيل المنتج إلى بريدك الإلكتروني فور الموافقة على الطلب.",
     };
   };
 
@@ -352,12 +376,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
     if (e) e.preventDefault();
     if (!user) {
       setStep("auth");
-      showToast(
-        language === "ar"
-          ? "يجب تسجيل الدخول عبر جوجل أولاً لإتمام الدفع."
-          : "Please log in with Google first to complete checkout.",
-        "error"
-      );
+      showToast("يجب تسجيل الدخول عبر جوجل أولاً لإتمام الدفع.", "error");
       return;
     }
 
@@ -374,7 +393,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
 
     setAiRejectionMessage("");
     setStep("processing");
-    
+
     try {
       const expandedBookIds = cartItems.flatMap((item) =>
         Array.from({ length: Math.max(1, item.quantity || 1) }, () => item.id)
@@ -382,25 +401,24 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
       const idToken = await user.getIdToken();
 
       let transactionId = "BANK_TRANSFER_PENDING";
-      let orderStatus: "pending" | "ai_rejected" = "pending";
+      let orderStatus: "pending" | "pending_manual_review" | "rejected" = "pending";
       let aiNote = "";
+      let rejectionReason = "";
+      let manualReviewReason = "";
       let verifiedTotal = finalTotal;
       let receiptPreview: string | null = null;
 
-      if (paymentMethod === 'bank' && receiptImage) {
+      if (paymentMethod === "bank" && receiptImage) {
         setIsVerifyingReceipt(true);
         try {
-          const [base64, compressedPreview] = await Promise.all([
-            fileToBase64(receiptImage),
-            compressReceiptPreview(receiptImage),
-          ]);
-          receiptPreview = compressedPreview;
+          receiptPreview = await compressReceiptPreview(receiptImage);
+          const base64 = await fileToBase64(receiptImage);
 
           const verification = await verifyBankReceipt(
             base64,
             finalTotal,
             currency,
-            language,
+            "ar",
             receiptImage.type || "image/jpeg",
             {
               idToken,
@@ -413,54 +431,57 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
             verifiedTotal = verification.expectedAmount;
           }
 
-          aiNote = (verification.note || verification.reason || "").slice(0, 480);
-
           if (verification.accepted || (verification.isValid && verification.confidence > 0.8)) {
             orderStatus = "pending";
             transactionId = verification.transactionId || "AI_VERIFIED_" + Date.now();
+            aiNote = formatArabicRejectionReason(verification.note || verification.reason);
+            if (!verification.note && !verification.reason) {
+              aiNote = "تم التحقق من الإيصال مبدئياً بنجاح.";
+            }
           } else {
-            orderStatus = "ai_rejected";
+            orderStatus = "rejected";
             transactionId = verification.transactionId || "AI_REJECTED_" + Date.now();
+            rejectionReason = formatArabicRejectionReason(verification.note || verification.reason);
+            aiNote = rejectionReason;
           }
         } catch (aiErr: unknown) {
-          console.error("AI Verification failed:", aiErr);
-          setIsVerifyingReceipt(false);
-          setStep("details");
-          const errMessage =
-            aiErr instanceof Error && aiErr.message
-              ? aiErr.message
-              : language === 'ar'
-                ? "تعذر تحليل الإيصال بالذكاء الاصطناعي. حاول مرة أخرى."
-                : "Could not verify receipt with AI. Please try again.";
-          setAiRejectionMessage(errMessage);
-          showToast(errMessage, "error");
-          return;
+          console.error("AI Verification failed, falling back to manual review:", aiErr);
+          orderStatus = "pending_manual_review";
+          transactionId = "MANUAL_REVIEW_" + Date.now();
+          manualReviewReason = formatAiFailureReasonInArabic(aiErr);
+          aiNote = manualReviewReason;
         } finally {
           setIsVerifyingReceipt(false);
         }
       }
 
-      const createdOrderId = await createOrder({
-        customerName: user.displayName || "Customer",
-        customerEmail: user.email || "",
-        bookIds: Array.from(new Set(expandedBookIds)),
-        total: verifiedTotal,
-        subtotal: convert(total),
-        discountAmount: calculateDiscount(),
-        couponCode: appliedCoupon?.code || null,
-        currency,
-        paymentMethod: "bank",
-        transactionId,
-        aiNote,
-        ...(receiptPreview ? { receiptImage: receiptPreview } : {}),
-      }, orderStatus);
+      const createdOrderId = await createOrder(
+        {
+          customerName: user.displayName || "عميل",
+          customerEmail: user.email || "",
+          bookIds: Array.from(new Set(expandedBookIds)),
+          total: verifiedTotal,
+          subtotal: convert(total),
+          discountAmount: calculateDiscount(),
+          couponCode: appliedCoupon?.code || null,
+          currency,
+          paymentMethod: "bank",
+          transactionId,
+          aiNote,
+          ...(rejectionReason ? { rejectionReason } : {}),
+          ...(manualReviewReason ? { manualReviewReason } : {}),
+          ...(receiptPreview ? { receiptImage: receiptPreview } : {}),
+        },
+        orderStatus
+      );
 
-      if (orderStatus === "pending") {
-        const productNameSummary = cartItems
-          .map((item) => item.title)
-          .filter(Boolean)
-          .join("، ")
-          .slice(0, 280) || "منتج رقمي";
+      if (orderStatus === "pending" || orderStatus === "pending_manual_review") {
+        const productNameSummary =
+          cartItems
+            .map((item) => item.title)
+            .filter(Boolean)
+            .join("، ")
+            .slice(0, 280) || "منتج رقمي";
 
         void notifyNewBookOrderPending(
           {
@@ -475,11 +496,8 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
         );
       }
 
-      if (orderStatus === "ai_rejected") {
-        const rejectText =
-          language === "ar"
-            ? `تم رفض الإيصال آلياً: ${aiNote || "البيانات غير مطابقة"}. (تم حفظ الطلب في قائمة المرفوضة بالذكاء الاصطناعي لمراجعة صاحب المتجر).`
-            : `Receipt was automatically rejected: ${aiNote || "Details did not match"}. (Saved under AI Rejected for owner review).`;
+      if (orderStatus === "rejected") {
+        const rejectText = `تم رفض الإيصال: ${rejectionReason} تم حفظ الطلب في قسم الطلبات المرفوضة.`;
         setAiRejectionMessage(rejectText);
         setStep("details");
         showToast(rejectText, "error");
@@ -491,24 +509,25 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
         const couponRef = doc(db, "coupons", appliedCoupon.id);
         await updateDoc(couponRef, {
           usageCount: increment(1),
-          updatedAt: serverTimestamp()
+          updatedAt: serverTimestamp(),
         });
       }
-      
+
       // Clear cart on success
       onSuccess();
-      
+
+      setSavedOrderStatus(orderStatus);
       setStep("success");
       showToast(
-        language === "ar"
-          ? "تم تحليل الإيصال بنجاح، ووصل طلبك للمراجعة وتأكيد الدفع."
-          : submissionCheck.message,
+        orderStatus === "pending_manual_review"
+          ? "تم إرسال طلبك بنجاح وحفظه بحالة قيد المراجعة اليدوية بسبب تعذر الفحص الآلي حالياً."
+          : "تم تحليل الإيصال بنجاح، ووصل طلبك للمراجعة وتأكيد الدفع.",
         "success"
       );
     } catch (error) {
       console.error("Payment submission failed:", error);
       setStep("details");
-      showToast(language === 'ar' ? "فشل إرسال الطلب. يرجى المحاولة مرة أخرى." : "Failed to submit order. Please try again.", "error");
+      showToast("فشل إرسال الطلب. يرجى المحاولة مرة أخرى.", "error");
     }
   };
 
@@ -574,7 +593,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
                         <span className="text-white/40 text-[10px] font-bold uppercase tracking-widest">{language === 'ar' ? 'رقم الحساب' : 'Account Number'}</span>
                         <div className="bg-black/20 p-4 rounded-xl flex items-center justify-between group">
                           <p className="text-emerald-400 font-mono font-bold tracking-tighter text-xs sm:text-sm">68200775168000</p>
-                          <button onClick={() => {navigator.clipboard.writeText("68200775168000"); showToast(language === 'ar' ? "تم نسخ رقم الحساب" : "Account number copied", "info")}} className="text-[10px] text-white/20 hover:text-white uppercase font-black transition-colors">{language === 'ar' ? 'نسخ' : 'Copy'}</button>
+                          <button onClick={() => {navigator.clipboard.writeText("68200775168000"); showToast("تم نسخ رقم الحساب.", "info")}} className="text-[10px] text-white/20 hover:text-white uppercase font-black transition-colors">{language === 'ar' ? 'نسخ' : 'Copy'}</button>
                         </div>
                       </div>
                       <div className="flex flex-col gap-2">
@@ -585,7 +604,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
                         <span className="text-white/40 text-[10px] font-bold uppercase tracking-widest">{t.checkout.iban}</span>
                         <div className="bg-black/20 p-4 rounded-xl flex items-center justify-between group">
                           <p className="text-emerald-400 font-mono font-bold tracking-tighter text-[10px] sm:text-sm">SA67 0500 0068 2007 7516 8000</p>
-                          <button onClick={() => {navigator.clipboard.writeText("SA67 0500 0068 2007 7516 8000"); showToast(language === 'ar' ? "تم نسخ الآيبان" : "IBAN copied", "info")}} className="text-[10px] text-white/20 hover:text-white uppercase font-black transition-colors">{t.checkout.copy}</button>
+                          <button onClick={() => {navigator.clipboard.writeText("SA67 0500 0068 2007 7516 8000"); showToast("تم نسخ الآيبان.", "info")}} className="text-[10px] text-white/20 hover:text-white uppercase font-black transition-colors">{t.checkout.copy}</button>
                         </div>
                       </div>
 
@@ -682,7 +701,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
                         animate={{ opacity: 1, scale: 1 }}
                         className="flex items-center justify-between bg-emerald-500/20 px-3 py-2 rounded-lg border border-emerald-500/30"
                       >
-                         <span className="text-[10px] text-emerald-400 font-bold uppercase">{appliedCoupon.code} Applied!</span>
+                         <span className="text-[10px] text-emerald-400 font-bold uppercase">تم تطبيق الكود {appliedCoupon.code}</span>
                          <button onClick={() => setAppliedCoupon(null)} className="text-emerald-400 hover:text-white"><X size={12} /></button>
                       </motion.div>
                     )}
@@ -792,16 +811,20 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
                 </motion.div>
                 <div className="space-y-3">
                   <h3 className="text-2xl sm:text-3xl font-black text-white">
-                    {language === 'ar' ? 'تم استلام طلبك بنجاح (قيد الانتظار)' : 'Order Received (Pending Review)'}
+                    {savedOrderStatus === "pending_manual_review"
+                      ? "تم استلام طلبك بنجاح (قيد المراجعة اليدوية)"
+                      : "تم استلام طلبك بنجاح (قيد الانتظار)"}
                   </h3>
                   <div className="bg-white/5 border border-white/10 p-6 rounded-2xl space-y-2">
                     <p className="text-amber-400 font-black uppercase text-[10px] tracking-widest">
-                      {language === 'ar' ? 'قيد الانتظار لمراجعة الحوالة' : 'Pending Transfer Review'}
+                      {savedOrderStatus === "pending_manual_review"
+                        ? "قيد المراجعة اليدوية"
+                        : "قيد الانتظار لمراجعة الحوالة"}
                     </p>
                     <p className="text-white/70 text-sm leading-relaxed">
-                      {language === 'ar' 
-                        ? 'طلبك قيد الانتظار حالياً لمراجعة الحوالة. سيتم إرسال تفاصيل المنتج إلى بريدك الإلكتروني فور الموافقة على الطلب.' 
-                        : 'Your order is currently pending bank transfer review. Product details will be sent to your email once your order is approved.'}
+                      {savedOrderStatus === "pending_manual_review"
+                        ? "تعذر فحص الإيصال آلياً في الوقت الحالي، وتم حفظ طلبك مع صورة الإيصال ليقوم فريق الإدارة بمراجعته يدوياً وإرسال التفاصيل لبريدك فور الموافقة."
+                        : "طلبك قيد الانتظار حالياً لمراجعة الحوالة. سيتم إرسال تفاصيل المنتج إلى بريدك الإلكتروني فور الموافقة على الطلب."}
                     </p>
                   </div>
                 </div>
@@ -811,12 +834,12 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
                     <button
                       onClick={async () => {
                         await requestNotificationPermission();
-                        showToast(language === 'ar' ? "تم تفعيل التنبيهات بنجاح" : "Notifications enabled successfully", "success");
+                        showToast("تم تفعيل التنبيهات بنجاح.", "success");
                       }}
                       className="w-full h-14 bg-indigo-500/10 border border-indigo-500/30 rounded-2xl flex items-center justify-center gap-3 text-indigo-400 font-black hover:bg-indigo-500/20 transition-all"
                     >
                       <Smartphone size={20} />
-                      {language === 'ar' ? 'تفعيل تنبيهات القبول/الرفض' : 'Enable Approval/Rejection Alerts'}
+                      تفعيل تنبيهات القبول/الرفض
                     </button>
                   )}
                   <button

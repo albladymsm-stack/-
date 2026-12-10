@@ -1531,7 +1531,7 @@ export default function App() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8">
                        {displayBooks.filter(b => !!b.originalPrice).slice(0, 3).map(book => {
                          const isOwned = profile?.ownedBookIds?.filter(id => existingBookIds.has(id)).includes(book.id);
-                         const isPending = myOrders.some(o => o.status === 'pending' && o.bookIds.includes(book.id) && o.bookIds.some(bid => existingBookIds.has(bid)));
+                         const isPending = myOrders.some(o => (o.status === 'pending' || o.status === 'pending_manual_review') && o.bookIds.includes(book.id) && o.bookIds.some(bid => existingBookIds.has(bid)));
                          return (
                            <BookCard 
                              key={`promo-${book.id}`}
@@ -1912,12 +1912,12 @@ export default function App() {
                                     <span className="text-xs font-mono text-white/50 tabular-nums">#{order.id.slice(-6).toUpperCase()}</span>
                                     <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
                                       order.status === 'approved' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/20' :
-                                      order.status === 'pending' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/20' :
+                                      (order.status === 'pending' || order.status === 'pending_manual_review') ? 'bg-amber-500/20 text-amber-400 border border-amber-500/20' :
                                       'bg-red-500/20 text-red-400 border border-red-500/20'
                                     }`}>
                                       {language === 'ar' 
-                                        ? (order.status === 'approved' ? 'مكتمل' : order.status === 'pending' ? 'قيد المراجعة' : order.status === 'ai_rejected' ? 'مرفوض آلياً (قيد المراجعة)' : 'مرفوض')
-                                        : (order.status === 'ai_rejected' ? 'AI Rejected' : order.status)}
+                                        ? (order.status === 'approved' ? 'مكتمل' : order.status === 'pending' ? 'قيد المراجعة' : order.status === 'pending_manual_review' ? 'قيد المراجعة اليدوية' : order.status === 'ai_rejected' ? 'مرفوض آلياً (قيد المراجعة)' : 'مرفوض')
+                                        : (order.status === 'pending_manual_review' ? 'Manual Review' : order.status === 'ai_rejected' ? 'AI Rejected' : order.status)}
                                     </span>
                                   </div>
                                   <p className="text-[11px] text-white/40 font-medium tabular-nums">
@@ -1979,15 +1979,22 @@ export default function App() {
                                             </a>
                                           )}
                                         </div>
-                                      ) : order.status === 'rejected' ? (
-                                        <div className="flex items-center gap-1.5 text-red-400 text-[11px] font-bold shrink-0 self-end sm:self-center">
-                                          <XCircle size={12} />
-                                          <span>{language === 'ar' ? 'مرفوض' : 'Rejected'}</span>
+                                      ) : (order.status === 'rejected' || order.status === 'ai_rejected') ? (
+                                        <div className="flex flex-col items-end gap-1 shrink-0 self-end sm:self-center max-w-full">
+                                          <div className="flex items-center gap-1.5 text-red-400 text-[11px] font-bold">
+                                            <XCircle size={12} />
+                                            <span>{language === 'ar' ? 'مرفوض' : 'Rejected'}</span>
+                                          </div>
+                                          {(order.rejectionReason || order.aiNote) && (
+                                            <span className="text-[10px] text-red-300/80 text-end line-clamp-2 max-w-[220px]">
+                                              {order.rejectionReason || order.aiNote}
+                                            </span>
+                                          )}
                                         </div>
                                       ) : (
                                         <div className="flex items-center gap-1.5 text-amber-400/80 text-[11px] font-bold shrink-0 self-end sm:self-center">
                                           <Clock size={12} />
-                                          <span>{language === 'ar' ? 'قيد المراجعة' : 'Pending Review'}</span>
+                                          <span>{order.status === 'pending_manual_review' ? (language === 'ar' ? 'قيد المراجعة اليدوية' : 'Manual Review') : (language === 'ar' ? 'قيد المراجعة' : 'Pending Review')}</span>
                                         </div>
                                       )}
                                     </div>
@@ -2000,7 +2007,13 @@ export default function App() {
                       ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:gap-4">
                           {myOrders
-                            .filter(o => orderFilter === 'rejected' ? (o.status === 'rejected' || o.status === 'ai_rejected') : o.status === orderFilter)
+                            .filter(o =>
+                              orderFilter === 'rejected'
+                                ? (o.status === 'rejected' || o.status === 'ai_rejected')
+                                : orderFilter === 'pending'
+                                  ? (o.status === 'pending' || o.status === 'pending_manual_review')
+                                  : o.status === orderFilter
+                            )
                             .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
                             .flatMap(o => o.bookIds.map(bid => ({ bookId: bid, order: o })))
                             .map(({ bookId, order }) => {
@@ -2010,12 +2023,12 @@ export default function App() {
                                 <div key={`${order.id}-${bookId}`} className="bg-white/5 border border-white/10 rounded-xl md:rounded-2xl p-3.5 flex gap-3.5 items-center group relative overflow-hidden transition-all hover:bg-white/10">
                                   <div className={`absolute top-0 ${language === 'ar' ? 'left-0 rounded-br-xl' : 'right-0 rounded-bl-xl'} px-2.5 py-0.5 text-[9px] font-black shadow z-10 ${
                                     order.status === 'approved' ? 'bg-emerald-500 text-slate-950' :
-                                    order.status === 'pending' ? 'bg-amber-500 text-slate-950' :
+                                    (order.status === 'pending' || order.status === 'pending_manual_review') ? 'bg-amber-500 text-slate-950' :
                                     'bg-red-500 text-white'
                                   }`}>
                                     {language === 'ar' 
-                                      ? (order.status === 'approved' ? 'مقبول' : order.status === 'pending' ? 'انتظار' : order.status === 'ai_rejected' ? 'مرفوض آلياً' : 'مرفوض')
-                                      : (order.status === 'ai_rejected' ? 'AI Rejected' : order.status)}
+                                      ? (order.status === 'approved' ? 'مقبول' : order.status === 'pending' ? 'انتظار' : order.status === 'pending_manual_review' ? 'مراجعة يدوية' : order.status === 'ai_rejected' ? 'مرفوض آلياً' : 'مرفوض')
+                                      : (order.status === 'pending_manual_review' ? 'Manual Review' : order.status === 'ai_rejected' ? 'AI Rejected' : order.status)}
                                   </div>
                                   <div className="relative shrink-0">
                                     <img src={book.coverImage} className="w-14 h-20 object-cover rounded-lg shadow-lg mt-2 group-hover:scale-105 transition-transform" alt={book.title} />
@@ -2070,15 +2083,22 @@ export default function App() {
                                             </a>
                                           )}
                                         </div>
-                                      ) : order.status === 'rejected' ? (
-                                        <div className="flex items-center gap-1.5 text-red-400 text-[10px] font-black">
-                                          <XCircle size={11} />
-                                          <span>{language === 'ar' ? 'مرفوض' : 'Rejected'}</span>
+                                      ) : (order.status === 'rejected' || order.status === 'ai_rejected') ? (
+                                        <div className="flex flex-col gap-0.5">
+                                          <div className="flex items-center gap-1.5 text-red-400 text-[10px] font-black">
+                                            <XCircle size={11} />
+                                            <span>{language === 'ar' ? 'مرفوض' : 'Rejected'}</span>
+                                          </div>
+                                          {(order.rejectionReason || order.aiNote) && (
+                                            <span className="text-[9px] text-red-300/80 line-clamp-2">
+                                              {order.rejectionReason || order.aiNote}
+                                            </span>
+                                          )}
                                         </div>
                                       ) : (
                                         <div className="flex items-center gap-1.5 text-amber-400 text-[10px] font-black">
                                           <Clock size={11} />
-                                          <span>{language === 'ar' ? 'قيد المراجعة' : 'Pending'}</span>
+                                          <span>{order.status === 'pending_manual_review' ? (language === 'ar' ? 'قيد المراجعة اليدوية' : 'Manual Review') : (language === 'ar' ? 'قيد المراجعة' : 'Pending')}</span>
                                         </div>
                                       )}
                                     </div>
@@ -2086,7 +2106,13 @@ export default function App() {
                                 </div>
                               );
                             })}
-                          {myOrders.filter(o => o.status === orderFilter).length === 0 && (
+                          {myOrders.filter(o =>
+                            orderFilter === 'rejected'
+                              ? (o.status === 'rejected' || o.status === 'ai_rejected')
+                              : orderFilter === 'pending'
+                                ? (o.status === 'pending' || o.status === 'pending_manual_review')
+                                : o.status === orderFilter
+                          ).length === 0 && (
                             <div className="col-span-full py-16 text-center text-white/20">
                               <ShoppingBag size={40} className="mx-auto mb-4 opacity-50" />
                               <p className="text-xs font-bold">{language === 'ar' ? 'لا توجد طلبات في هذا القسم' : 'No orders in this category'}</p>
@@ -2310,7 +2336,7 @@ export default function App() {
         currency={currency}
         language={language}
         isOwned={!!(selectedBook && profile?.ownedBookIds?.filter(id => existingBookIds.has(id)).includes(selectedBook.id))}
-        isPending={!!(selectedBook && myOrders.some(o => o.status === 'pending' && o.bookIds.includes(selectedBook.id) && o.bookIds.some(bid => existingBookIds.has(bid))))}
+        isPending={!!(selectedBook && myOrders.some(o => (o.status === 'pending' || o.status === 'pending_manual_review') && o.bookIds.includes(selectedBook.id) && o.bookIds.some(bid => existingBookIds.has(bid))))}
         isInWishlist={!!(selectedBook && profile?.wishlist?.includes(selectedBook.id))}
         onToggleWishlist={toggleWishlist}
         onRequestLogin={() => setIsLoginOpen(true)}

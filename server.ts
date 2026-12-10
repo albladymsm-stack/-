@@ -625,7 +625,7 @@ async function startServer() {
 
       return res.json({
         ...result,
-        status: result.accepted ? "pending" : "ai_rejected",
+        status: result.accepted ? "pending" : "rejected",
         customerName: req.verifiedUser?.name,
         customerEmail: req.verifiedUser?.email,
       });
@@ -636,7 +636,7 @@ async function startServer() {
       const status = typeof rawStatus === "number" && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
       return res.status(status).json({
         accepted: false,
-        error: errObj?.message || "Error communicating with AI verification service",
+        error: errObj?.message || "تعذر الاتصال بخدمة الفحص الذكي حالياً.",
       });
     }
   });

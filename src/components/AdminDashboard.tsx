@@ -118,7 +118,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [loading, setLoading] = useState(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"pending" | "approved" | "rejected" | "ai_rejected">("pending");
+  const [activeTab, setActiveTab] = useState<"pending" | "pending_manual_review" | "approved" | "rejected" | "ai_rejected">("pending");
   const [expandedReceiptOrderId, setExpandedReceiptOrderId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"orders" | "products" | "luxury" | "reviews" | "coupons" | "offers" | "tickets" | "notifications" | "settings" | "admins" | "users" | "code">("orders");
   const [editingBookId, setEditingBookId] = useState<string | null>(null);
@@ -1622,8 +1622,13 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                 if (notif.type === "ticket") {
                   setViewMode("tickets");
                 } else if (notif.type === "book_order") {
+                  const targetOrder = orders.find((o) => o.id === notif.meta?.orderId);
                   setViewMode("orders");
-                  setActiveTab("pending");
+                  setActiveTab(
+                    targetOrder?.status === "pending_manual_review"
+                      ? "pending_manual_review"
+                      : "pending"
+                  );
                 }
               }}
             />
@@ -1876,6 +1881,17 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                     )}
                   </button>
                   <button 
+                    onClick={() => setActiveTab('pending_manual_review')}
+                    className={`px-3 sm:px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all cursor-pointer ${activeTab === 'pending_manual_review' ? 'bg-amber-500 text-slate-950 shadow-lg' : 'text-white/40 hover:text-white'}`}
+                  >
+                    {language === 'ar' ? 'قيد المراجعة اليدوية' : 'Manual Review'}
+                    {orders.filter(o => o.status === 'pending_manual_review').length > 0 && (
+                      <span className={`ms-1.5 px-1.5 py-0.5 rounded-md text-[8px] ${activeTab === 'pending_manual_review' ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-500/20 text-amber-400'}`}>
+                        {orders.filter(o => o.status === 'pending_manual_review').length}
+                      </span>
+                    )}
+                  </button>
+                  <button 
                     onClick={() => setActiveTab('approved')}
                     className={`px-3 sm:px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all cursor-pointer ${activeTab === 'approved' ? 'bg-indigo-500 text-white shadow-lg' : 'text-white/40 hover:text-white'}`}
                   >
@@ -1885,7 +1901,12 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                     onClick={() => setActiveTab('rejected')}
                     className={`px-3 sm:px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all cursor-pointer ${activeTab === 'rejected' ? 'bg-red-500 text-white shadow-lg' : 'text-white/40 hover:text-white'}`}
                   >
-                    {language === 'ar' ? 'تم الرفض' : 'Rejected'}
+                    {language === 'ar' ? 'الطلبات المرفوضة' : 'Rejected'}
+                    {orders.filter(o => o.status === 'rejected').length > 0 && (
+                      <span className={`ms-1.5 px-1.5 py-0.5 rounded-md text-[8px] ${activeTab === 'rejected' ? 'bg-white/20 text-white' : 'bg-red-500/20 text-red-400'}`}>
+                        {orders.filter(o => o.status === 'rejected').length}
+                      </span>
+                    )}
                   </button>
                   <button 
                     onClick={() => setActiveTab('ai_rejected')}
@@ -1967,14 +1988,18 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                             </div>
                           </div>
 
-                          {(order.aiNote || order.receiptImage) && (
+                          {(order.manualReviewReason || order.rejectionReason || order.aiNote || order.receiptImage) && (
                             <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-2.5">
-                              {order.aiNote && (
-                                <p className="text-xs text-amber-300 leading-relaxed font-semibold">
+                              {(order.manualReviewReason || order.rejectionReason || order.aiNote) && (
+                                <p className={`text-xs leading-relaxed font-semibold ${order.status === 'rejected' || order.status === 'ai_rejected' ? 'text-red-300' : 'text-amber-300'}`}>
                                   <span className="text-white/50 font-bold">
-                                    {language === 'ar' ? 'ملاحظة الذكاء الاصطناعي: ' : 'AI Note: '}
+                                    {order.status === 'pending_manual_review'
+                                      ? 'سبب تعذر الفحص الآلي: '
+                                      : order.status === 'rejected' || order.status === 'ai_rejected'
+                                        ? 'سبب الرفض: '
+                                        : 'ملاحظة الفحص الآلي: '}
                                   </span>
-                                  {order.aiNote}
+                                  {order.manualReviewReason || order.rejectionReason || order.aiNote}
                                 </p>
                               )}
                               {order.receiptImage && (
@@ -2020,17 +2045,19 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                 <div className={`px-3 py-2.5 rounded-2xl border flex items-center justify-center gap-2 ${
                                   order.status === 'approved'
                                     ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-400'
-                                    : order.status === 'ai_rejected'
+                                    : order.status === 'pending_manual_review' || order.status === 'ai_rejected'
                                       ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
                                       : 'bg-red-500/5 border-red-500/20 text-red-400'
                                 }`}>
-                                  {order.status === 'approved' ? <ShieldCheck size={16} /> : <X size={16} />}
+                                  {order.status === 'approved' ? <ShieldCheck size={16} /> : order.status === 'pending_manual_review' ? <Clock size={16} /> : <X size={16} />}
                                   <span className="text-[10px] font-black uppercase tracking-widest text-center">
                                     {order.status === 'approved'
                                       ? language === 'ar' ? 'تمت الموافقة' : 'Approved'
-                                      : order.status === 'ai_rejected'
-                                        ? language === 'ar' ? 'مرفوض بالذكاء الاصطناعي' : 'AI Rejected'
-                                        : language === 'ar' ? 'مرفوض' : 'Rejected'}
+                                      : order.status === 'pending_manual_review'
+                                        ? 'قيد المراجعة اليدوية'
+                                        : order.status === 'ai_rejected'
+                                          ? language === 'ar' ? 'مرفوض آلياً' : 'AI Rejected'
+                                          : language === 'ar' ? 'مرفوض' : 'Rejected'}
                                   </span>
                                 </div>
                               )}
