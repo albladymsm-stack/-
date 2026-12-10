@@ -7,6 +7,20 @@ import { cleanupLegacyStoreKeys } from './utils/legacyCleanup.ts';
 
 cleanupLegacyStoreKeys();
 
+function ensureGoogleVerificationMeta() {
+  const token = "5GqSO2-aQyNvE-SVyBVWLVZXIY0Uxw49MnxSLjcVEk4";
+  let meta = document.querySelector(`meta[name="google-site-verification"][content="${token}"]`);
+
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.setAttribute("name", "google-site-verification");
+    meta.setAttribute("content", token);
+    document.head.appendChild(meta);
+  }
+}
+
+ensureGoogleVerificationMeta();
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <FirebaseProvider>

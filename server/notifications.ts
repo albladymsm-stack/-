@@ -1,4 +1,4 @@
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 
 export const RECIPIENT_EMAILS = [
   "albladymsm@gmail.com",
@@ -22,9 +22,24 @@ export interface NotificationDispatchResult {
   error?: string;
 }
 
-function normalizeMailPassword(raw: string | undefined): string {
+function stripWrappingQuotes(raw: string | undefined): string {
   if (!raw) return "";
-  return raw.replace(/\s+/g, "").trim();
+  let val = raw.trim();
+  if (
+    (val.startsWith('"') && val.endsWith('"')) ||
+    (val.startsWith("'") && val.endsWith("'"))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
+function normalizeMailUser(raw: string | undefined): string {
+  return stripWrappingQuotes(raw).replace(/^mailto:/i, "").trim();
+}
+
+function normalizeMailPassword(raw: string | undefined): string {
+  return stripWrappingQuotes(raw).replace(/[\s\u200B-\u200D\uFEFF]+/g, "").trim();
 }
 
 function isPlaceholderCredential(val: string): boolean {
@@ -35,12 +50,23 @@ function isPlaceholderCredential(val: string): boolean {
     lower.includes("my_") ||
     lower.includes("example") ||
     lower.includes("ضع_") ||
-    lower.includes("changeme")
+    lower.includes("changeme") ||
+    lower === "password" ||
+    lower === "app_password"
   );
 }
 
-function getMailTransporter() {
-  const notifyUser = process.env.NOTIFY_EMAIL_USER?.trim() || "";
+interface MailerCandidate {
+  label: string;
+  sender: string;
+  pass: string;
+  transporter: Transporter;
+}
+
+function getMailTransporters(): MailerCandidate[] {
+  const candidates: MailerCandidate[] = [];
+
+  const notifyUser = normalizeMailUser(process.env.NOTIFY_EMAIL_USER);
   const notifyPass = normalizeMailPassword(process.env.NOTIFY_EMAIL_PASS);
   if (
     notifyUser &&
@@ -48,8 +74,10 @@ function getMailTransporter() {
     !isPlaceholderCredential(notifyUser) &&
     !isPlaceholderCredential(notifyPass)
   ) {
-    return {
+    candidates.push({
+      label: "NOTIFY_EMAIL",
       sender: notifyUser,
+      pass: notifyPass,
       transporter: nodemailer.createTransport({
         service: "gmail",
         auth: {
@@ -57,42 +85,65 @@ function getMailTransporter() {
           pass: notifyPass,
         },
       }),
-    };
+    });
   }
 
-  const host = process.env.SMTP_HOST?.trim() || "";
-  const user = process.env.SMTP_USER?.trim() || "";
+  const host = stripWrappingQuotes(process.env.SMTP_HOST);
+  const user = normalizeMailUser(process.env.SMTP_USER);
   const pass = normalizeMailPassword(process.env.SMTP_PASS);
+  const isDuplicatePrimary =
+    candidates.length > 0 &&
+    candidates[0].sender.toLowerCase() === user.toLowerCase() &&
+    candidates[0].pass === pass &&
+    !host;
+
   if (
-    !user ||
-    !pass ||
-    isPlaceholderCredential(user) ||
-    isPlaceholderCredential(pass) ||
-    (host && isPlaceholderCredential(host))
+    !isDuplicatePrimary &&
+    user &&
+    pass &&
+    !isPlaceholderCredential(user) &&
+    !isPlaceholderCredential(pass) &&
+    (!host || !isPlaceholderCredential(host))
   ) {
-    return null;
+    if (!host) {
+      candidates.push({
+        label: "SMTP_GMAIL",
+        sender: user,
+        pass,
+        transporter: nodemailer.createTransport({
+          service: "gmail",
+          auth: { user, pass },
+        }),
+      });
+    } else {
+      const port = Number(stripWrappingQuotes(process.env.SMTP_PORT) || 465);
+      const resolvedPort = Number.isFinite(port) && port > 0 ? port : 465;
+      candidates.push({
+        label: "SMTP_CUSTOM",
+        sender: user,
+        pass,
+        transporter: nodemailer.createTransport({
+          host,
+          port: resolvedPort,
+          secure: resolvedPort === 465,
+          auth: { user, pass },
+        }),
+      });
+    }
   }
 
-  if (!host) {
-    return {
-      sender: user,
-      transporter: nodemailer.createTransport({
-        service: "gmail",
-        auth: { user, pass },
-      }),
-    };
-  }
+  return candidates;
+}
 
-  const port = Number(process.env.SMTP_PORT || 465);
-  return {
-    sender: user,
-    transporter: nodemailer.createTransport({
-      host,
-      port: Number.isFinite(port) && port > 0 ? port : 465,
-      secure: port === 465,
-      auth: { user, pass },
-    }),
-  };
+function isSmtpAuthError(err: unknown): boolean {
+  const errObj = err as { code?: string; responseCode?: number; message?: string };
+  const message = String(errObj?.message || "");
+  return (
+    errObj?.code === "EAUTH" ||
+    errObj?.responseCode === 535 ||
+    message.includes("535") ||
+    message.toLowerCase().includes("invalid login")
+  );
 }
 
 function sanitizeHeaderValue(value: string): string {
@@ -100,20 +151,36 @@ function sanitizeHeaderValue(value: string): string {
 }
 
 export async function verifySmtpConnection(): Promise<{ ok: boolean; sender?: string; error?: string }> {
-  const mailer = getMailTransporter();
-  if (!mailer) {
+  const candidates = getMailTransporters();
+  if (candidates.length === 0) {
     return {
       ok: false,
       error: "SMTP_USER/NOTIFY_EMAIL_USER أو SMTP_PASS/NOTIFY_EMAIL_PASS غير موجود في متغيرات البيئة.",
     };
   }
-  try {
-    await mailer.transporter.verify();
-    return { ok: true, sender: mailer.sender };
-  } catch (err: unknown) {
-    const errObj = err as { message?: string };
-    return { ok: false, sender: mailer.sender, error: errObj?.message || "SMTP verification failed" };
+
+  let lastError = "SMTP verification failed";
+  let lastSender = candidates[0].sender;
+
+  for (const mailer of candidates) {
+    lastSender = mailer.sender;
+    try {
+      await mailer.transporter.verify();
+      return { ok: true, sender: mailer.sender };
+    } catch (err: unknown) {
+      const errObj = err as { message?: string };
+      lastError = errObj?.message || "SMTP verification failed";
+      if (!isSmtpAuthError(err)) {
+        return { ok: false, sender: mailer.sender, error: lastError };
+      }
+    }
   }
+
+  return {
+    ok: false,
+    sender: lastSender,
+    error: `فشل تسجيل الدخول للبريد (${lastSender}): تأكد من تفعيل التحقق بخطوتين واستخدام كلمة مرور التطبيقات (16 حرفاً) من إعدادات أمان Google. (${lastError})`,
+  };
 }
 
 export async function sendEmailOnlyAlert({
@@ -127,46 +194,53 @@ export async function sendEmailOnlyAlert({
   to?: string | string[];
   bcc?: string | string[];
 }): Promise<NotificationDispatchResult> {
-  const mailer = getMailTransporter();
-  if (!mailer) {
+  const candidates = getMailTransporters();
+  if (candidates.length === 0) {
     return {
       sent: false,
       error: "SMTP_USER/NOTIFY_EMAIL_USER أو SMTP_PASS/NOTIFY_EMAIL_PASS غير موجود في متغيرات البيئة.",
     };
   }
 
-  const resolvedTo = to === "SELF" ? mailer.sender : to;
+  let lastErr: unknown = null;
 
-  try {
-    await mailer.transporter.sendMail({
-      from: `"متجر كتب البرمجة" <${mailer.sender}>`,
-      to: resolvedTo,
-      ...(bcc ? { bcc } : {}),
-      subject: sanitizeHeaderValue(subject).slice(0, 200),
-      text,
-    });
+  for (let i = 0; i < candidates.length; i++) {
+    const mailer = candidates[i];
+    const resolvedTo = to === "SELF" ? mailer.sender : to;
 
-    return { sent: true, channel: "email" };
-  } catch (err: unknown) {
-    const errObj = err as { code?: string; responseCode?: number; message?: string };
-    const message = errObj?.message || "Failed to send email";
-    const isAuthFailure =
-      errObj?.code === "EAUTH" ||
-      errObj?.responseCode === 535 ||
-      message.includes("535") ||
-      message.toLowerCase().includes("invalid login");
+    try {
+      await mailer.transporter.sendMail({
+        from: `"متجر كتب البرمجة" <${mailer.sender}>`,
+        to: resolvedTo,
+        ...(bcc ? { bcc } : {}),
+        subject: sanitizeHeaderValue(subject).slice(0, 200),
+        text,
+      });
 
-    console.error("Email send error:", message);
-
-    if (isAuthFailure) {
-      return {
-        sent: false,
-        error: `فشل تسجيل الدخول للبريد المرسل (535): تأكد من استخدام كلمة مرور التطبيقات (Gmail App Password) من إعدادات أمان جوجل. (${message})`,
-      };
+      return { sent: true, channel: "email" };
+    } catch (err: unknown) {
+      lastErr = err;
+      const hasNextCandidate = i < candidates.length - 1;
+      if (isSmtpAuthError(err) && hasNextCandidate) {
+        continue;
+      }
+      break;
     }
-
-    return { sent: false, error: message };
   }
+
+  const errObj = lastErr as { message?: string };
+  const message = errObj?.message || "Failed to send email";
+
+  if (isSmtpAuthError(lastErr)) {
+    console.warn("Email auth rejected (535): check Gmail App Password configuration.");
+    return {
+      sent: false,
+      error: "فشل تسجيل الدخول للبريد المرسل (535): تأكد من استخدام كلمة مرور التطبيقات (Gmail App Password المكونة من 16 حرفاً بعد تفعيل التحقق بخطوتين) في متغيرات البيئة NOTIFY_EMAIL_PASS أو SMTP_PASS وليس كلمة مرور الحساب العادية.",
+    };
+  }
+
+  console.warn("Email delivery failed:", message);
+  return { sent: false, error: message };
 }
 
 /**

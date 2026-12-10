@@ -684,7 +684,7 @@ async function startServer() {
 
     if (!notifyResult.sent) {
       const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار التذكرة بالبريد الإلكتروني.";
-      return res.status(500).json({
+      return res.status(200).json({
         ok: false,
         message: errMsg,
         error: errMsg,
@@ -724,7 +724,7 @@ async function startServer() {
 
       if (!notifyResult.sent) {
         const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الطلب الجديد.";
-        return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+        return res.status(200).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
       }
 
       return res.status(200).json({
@@ -757,7 +757,7 @@ async function startServer() {
 
     if (!notifyResult.sent) {
       const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الرد إلى بريد العميل.";
-      return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+      return res.status(200).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
     }
 
     return res.status(200).json({
@@ -792,7 +792,7 @@ async function startServer() {
 
       if (!notifyResult.sent) {
         const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الطلب.";
-        return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+        return res.status(200).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
       }
 
       return res.status(200).json({ ok: true, notifyResult });
@@ -828,7 +828,7 @@ async function startServer() {
 
     if (!notifyResult.sent) {
       const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الطلب الجديد.";
-      return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+      return res.status(200).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
     }
 
     return res.status(200).json({ ok: true, notifyResult });
@@ -855,7 +855,7 @@ async function startServer() {
 
     if (!notifyResult.sent) {
       const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الموافقة للزبون.";
-      return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+      return res.status(200).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
     }
 
     return res.status(200).json({ ok: true, notifyResult });
@@ -881,7 +881,7 @@ async function startServer() {
 
     if (!notifyResult.sent) {
       const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الرد إلى بريد العميل.";
-      return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+      return res.status(200).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
     }
 
     return res.status(200).json({
@@ -916,7 +916,7 @@ async function startServer() {
 
     if (!notifyResult.sent) {
       const errMsg = notifyResult.error || notifyResult.reason || "تعذر إرسال البريد الإلكتروني.";
-      return res.status(500).json({
+      return res.status(200).json({
         ok: false,
         count: notifyResult.count,
         message: errMsg,
