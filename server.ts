@@ -479,6 +479,13 @@ async function startServer() {
     })
   );
 
+  app.use((req, res, next) => {
+    if (!req.path.startsWith("/api/")) {
+      res.setHeader("X-Robots-Tag", "index, follow");
+    }
+    next();
+  });
+
   // 2. Rate limiting for API endpoints against brute-force and flooding
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
