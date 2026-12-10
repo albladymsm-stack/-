@@ -8,14 +8,19 @@ import { cleanupLegacyStoreKeys } from './utils/legacyCleanup.ts';
 cleanupLegacyStoreKeys();
 
 function ensureGoogleVerificationMeta() {
-  const token = "5GqSO2-aQyNvE-SVyBVWLVZXIY0Uxw49MnxSLjcVEk4";
-  let meta = document.querySelector(`meta[name="google-site-verification"][content="${token}"]`);
+  const tokens = [
+    "5GqSO2-aQyNvE-SVyBVWLVZXIY0Uxw49MnxSLjcVEk4",
+    "yzOFPE7cqR_V7omBDcicV3jIpunbLKItUputlkrkKJg",
+  ];
 
-  if (!meta) {
-    meta = document.createElement("meta");
-    meta.setAttribute("name", "google-site-verification");
-    meta.setAttribute("content", token);
-    document.head.appendChild(meta);
+  for (const token of tokens) {
+    let meta = document.querySelector(`meta[name="google-site-verification"][content="${token}"]`);
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.setAttribute("name", "google-site-verification");
+      meta.setAttribute("content", token);
+      document.head.appendChild(meta);
+    }
   }
 }
 
