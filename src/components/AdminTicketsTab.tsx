@@ -87,7 +87,9 @@ export default function AdminTicketsTab({
     readStoredSupportTickets()
   );
   const [replies, setReplies] = useState<Record<string, string>>({});
-  const [feedback, setFeedback] = useState<Record<string, string>>({});
+  const [feedback, setFeedback] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
 
   const loadTickets = () => {
     setTickets(readStoredSupportTickets());
@@ -109,13 +111,6 @@ export default function AdminTicketsTab({
   const saveTickets = (updatedList: SupportTicketRecord[]) => {
     setTickets(updatedList);
     writeStoredSupportTickets(updatedList, true);
-  };
-
-  const sendCustomerReplyEmail = async (
-    ticket: SupportTicketRecord,
-    replyText: string
-  ) => {
-    await notifyCustomerTicketReply(ticket, replyText, customerReplyEmailEndpoint);
   };
 
   const handleSaveReply = async (
@@ -140,13 +135,45 @@ export default function AdminTicketsTab({
     saveTickets(updated);
     setReplies((prev) => ({ ...prev, [ticket.id]: "" }));
 
-    await sendCustomerReplyEmail(ticket, replyText);
-    setFeedback((prev) => ({
-      ...prev,
-      [ticket.id]: ticket.customerEmail
-        ? `تم الرد على رقم التذكرة ${ticket.id} وإرسال الإشعار إلى ${ticket.customerEmail}.`
-        : `تم حفظ الرد على التذكرة ${ticket.id} في قسم ردود التذاكر.`,
-    }));
+    if (!ticket.customerEmail) {
+      setFeedback((prev) => ({
+        ...prev,
+        [ticket.id]: {
+          ok: true,
+          text: `تم حفظ الرد على التذكرة ${ticket.id} في قسم ردود التذاكر.`,
+        },
+      }));
+      return;
+    }
+
+    const emailRes = await notifyCustomerTicketReply(
+      ticket,
+      replyText,
+      customerReplyEmailEndpoint
+    );
+
+    if (emailRes.ok) {
+      setFeedback((prev) => ({
+        ...prev,
+        [ticket.id]: {
+          ok: true,
+          text: `تم الرد على رقم التذكرة ${ticket.id} وإرسال الإشعار إلى ${ticket.customerEmail}.`,
+        },
+      }));
+    } else {
+      const errReason =
+        emailRes.data?.message ||
+        emailRes.data?.notifyResult?.error ||
+        emailRes.error ||
+        "تعذر إرسال البريد الإلكتروني";
+      setFeedback((prev) => ({
+        ...prev,
+        [ticket.id]: {
+          ok: false,
+          text: `تم حفظ الرد على التذكرة ${ticket.id} محلياً، لكن فشل إرسال البريد: ${errReason}`,
+        },
+      }));
+    }
   };
 
   const handleToggleClosed = (ticketId: string) => {
@@ -255,8 +282,14 @@ export default function AdminTicketsTab({
               </form>
 
               {feedback[ticket.id] && (
-                <div className="text-[11px] text-emerald-300">
-                  {feedback[ticket.id]}
+                <div
+                  className={`text-[11px] ${
+                    feedback[ticket.id].ok
+                      ? "text-emerald-300"
+                      : "text-amber-300"
+                  }`}
+                >
+                  {feedback[ticket.id].text}
                 </div>
               )}
 

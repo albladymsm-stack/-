@@ -24,13 +24,7 @@ export interface NotificationDispatchResult {
 
 function normalizeMailPassword(raw: string | undefined): string {
   if (!raw) return "";
-  const trimmed = raw.trim();
-  const compact = trimmed.replace(/\s+/g, "");
-  // Google App Passwords are 16 chars often displayed in 4-character groups
-  if (/^[a-zA-Z0-9]{16}$/.test(compact)) {
-    return compact;
-  }
-  return trimmed;
+  return raw.replace(/\s+/g, "").trim();
 }
 
 function isPlaceholderCredential(val: string): boolean {
@@ -105,6 +99,23 @@ function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
+export async function verifySmtpConnection(): Promise<{ ok: boolean; sender?: string; error?: string }> {
+  const mailer = getMailTransporter();
+  if (!mailer) {
+    return {
+      ok: false,
+      error: "SMTP_USER/NOTIFY_EMAIL_USER أو SMTP_PASS/NOTIFY_EMAIL_PASS غير موجود في متغيرات البيئة.",
+    };
+  }
+  try {
+    await mailer.transporter.verify();
+    return { ok: true, sender: mailer.sender };
+  } catch (err: unknown) {
+    const errObj = err as { message?: string };
+    return { ok: false, sender: mailer.sender, error: errObj?.message || "SMTP verification failed" };
+  }
+}
+
 export async function sendEmailOnlyAlert({
   subject,
   text,
@@ -119,9 +130,8 @@ export async function sendEmailOnlyAlert({
   const mailer = getMailTransporter();
   if (!mailer) {
     return {
-      skipped: true,
       sent: false,
-      reason: "Email credentials are not configured",
+      error: "SMTP_USER/NOTIFY_EMAIL_USER أو SMTP_PASS/NOTIFY_EMAIL_PASS غير موجود في متغيرات البيئة.",
     };
   }
 
@@ -146,19 +156,15 @@ export async function sendEmailOnlyAlert({
       message.includes("535") ||
       message.toLowerCase().includes("invalid login");
 
+    console.error("Email send error:", message);
+
     if (isAuthFailure) {
-      console.warn(
-        "Email alert skipped: Gmail rejected credentials (535). Use a 16-char Google App Password for NOTIFY_EMAIL_PASS with 2-Step Verification enabled."
-      );
       return {
         sent: false,
-        skipped: true,
-        reason:
-          "فشل تسجيل الدخول للبريد المرسل (535): يرجى استخدام كلمة مرور التطبيقات (Gmail App Password) من إعدادات أمان جوجل وليس كلمة مرور الحساب العادية.",
+        error: `فشل تسجيل الدخول للبريد المرسل (535): تأكد من استخدام كلمة مرور التطبيقات (Gmail App Password) من إعدادات أمان جوجل. (${message})`,
       };
     }
 
-    console.warn("Email alert skipped due to transport error:", message);
     return { sent: false, error: message };
   }
 }

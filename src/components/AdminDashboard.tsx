@@ -27,6 +27,7 @@ import {
   sendOrderApprovedEmailToCustomer,
 } from "../utils/adminNotifications";
 import AdminNotificationsPanel from "./AdminNotificationsPanel";
+import { STORE_SHARE_URL, resolveStoreSiteUrl } from "../utils/storeShareUrl";
 import {
   FOUNDER_EMAIL,
   MANAGER_EMAIL,
@@ -230,7 +231,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       telegram: storedSocial.telegram,
       subscriptionLink: "",
       adminCode: "",
-      siteUrl: "https://ais-pre-th7szvh5bkz73d36yia4ya-167173323993.europe-west2.run.app",
+      siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
       bingVerification: "",
       pinterestVerification: ""
@@ -585,7 +586,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           telegram: resolvedSocial.telegram,
           subscriptionLink: data.subscriptionLink || "",
           adminCode: data.adminCode || "",
-          siteUrl: data.siteUrl || "https://ais-pre-th7szvh5bkz73d36yia4ya-167173323993.europe-west2.run.app",
+          siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
           bingVerification: data.bingVerification || "",
           pinterestVerification: data.pinterestVerification || ""
@@ -954,6 +955,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           );
 
           // إرسال رسالة القبول بالبريد الإلكتروني للزبون عند الموافقة على الطلب
+          let approvalEmailError = "";
           if (!targetOrder.notificationSent || wasRejected) {
             try {
               const customerEmailAddr = targetOrder.customerEmail || (targetOrder as any).email || "";
@@ -976,10 +978,28 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                   notificationSent: true,
                   updatedAt: serverTimestamp(),
                 });
+              } else if (customerEmailAddr) {
+                approvalEmailError =
+                  emailRes.data?.message ||
+                  emailRes.data?.notifyResult?.error ||
+                  emailRes.error ||
+                  "تعذر إرسال البريد الإلكتروني";
               }
-            } catch (notifyErr) {
+            } catch (notifyErr: any) {
               console.error("Failed to trigger customer order-approved email:", notifyErr);
+              approvalEmailError = notifyErr?.message || "تعذر إرسال البريد الإلكتروني";
             }
+          }
+
+          if (approvalEmailError) {
+            showToast(
+              language === 'ar'
+                ? `تم قبول الطلب وتفعيل الكتب، لكن فشل إرسال البريد للزبون: ${approvalEmailError}`
+                : `Order approved, but customer email failed: ${approvalEmailError}`,
+              'error'
+            );
+            setProcessingId(null);
+            return;
           }
         }
       } else if (status === 'rejected') {

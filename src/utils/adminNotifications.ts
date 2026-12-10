@@ -370,11 +370,10 @@ export async function notifyCustomerTicketReply(
   ticket: { id: string; customerEmail?: string; issue?: string },
   replyText: string,
   customerReplyEmailEndpoint?: string
-): Promise<boolean> {
-  const result = await sendTicketReplyEmailToCustomer(
+): Promise<EmailActionResponse> {
+  return sendTicketReplyEmailToCustomer(
     ticket,
     replyText,
     customerReplyEmailEndpoint
   );
-  return result.ok;
 }

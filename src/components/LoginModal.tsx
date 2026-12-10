@@ -1,9 +1,8 @@
 import { motion, AnimatePresence } from "motion/react";
 import { X, LogIn } from "lucide-react";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useFirebase } from "../context/FirebaseContext";
 import { Language } from "../types";
-import { translations } from "../translations";
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -14,29 +13,47 @@ interface LoginModalProps {
 
 export default function LoginModal({ isOpen, onClose, language, showToast }: LoginModalProps) {
   const [isLoading, setIsLoading] = useState(false);
-  
-  const { 
+
+  const {
     user,
     login
   } = useFirebase();
-
-  const t = translations[language];
 
   const handleClose = () => {
     setIsLoading(false);
     onClose();
   };
 
+  useEffect(() => {
+    if (user && isOpen) {
+      setIsLoading(false);
+      onClose();
+    }
+  }, [user, isOpen, onClose]);
+
   const handleGoogleLogin = async () => {
     setIsLoading(true);
     try {
       await login();
+      showToast(language === 'ar' ? 'تم تسجيل الدخول بنجاح' : 'Signed in successfully', 'success');
       handleClose();
     } catch (error: any) {
       console.error("Login component error:", error);
-      const errorMessage = language === 'ar' 
-        ? `فشل تسجيل الدخول: ${error.code || error.message}` 
-        : `Login failed: ${error.code || error.message}`;
+      const code = error?.code || "";
+      let errorMessage = error?.message || "";
+      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+        errorMessage =
+          language === "ar"
+            ? "تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية."
+            : "The sign-in popup was closed before completing login.";
+      } else if (code === "auth/popup-blocked") {
+        errorMessage =
+          language === "ar"
+            ? "حظر المتصفح النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة في متصفح Chrome ثم إعادة المحاولة."
+            : "Popup was blocked by the browser. Please allow popups in Chrome and try again.";
+      } else if (!errorMessage) {
+        errorMessage = language === "ar" ? "فشل تسجيل الدخول عبر جوجل." : "Google login failed.";
+      }
       showToast(errorMessage, "error");
     } finally {
       setIsLoading(false);

@@ -1,8 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { motion } from "motion/react";
 import { Link2, Copy, Check, Share2 } from "lucide-react";
 import { Language } from "../types";
 import { ToastType } from "./Toast";
+import {
+  STORE_SHARE_URL,
+  copyStoreLink,
+  shareStoreLink,
+} from "../utils/storeShareUrl";
 
 interface ShareLinkSectionProps {
   language: Language;
@@ -10,47 +15,12 @@ interface ShareLinkSectionProps {
 }
 
 export default function ShareLinkSection({ language, showToast }: ShareLinkSectionProps) {
-  const [currentUrl, setCurrentUrl] = useState<string>(() =>
-    typeof window !== "undefined" ? window.location.href : ""
-  );
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setCurrentUrl(window.location.href);
-    }
-  }, []);
-
   const copyToClipboard = async () => {
-    const urlToCopy = typeof window !== "undefined" ? window.location.href : currentUrl;
-    let success = false;
+    const result = await copyStoreLink(STORE_SHARE_URL);
 
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(urlToCopy);
-        success = true;
-      } catch {
-        success = false;
-      }
-    }
-
-    if (!success && typeof document !== "undefined") {
-      try {
-        const textarea = document.createElement("textarea");
-        textarea.value = urlToCopy;
-        textarea.setAttribute("readonly", "");
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        textarea.select();
-        success = document.execCommand("copy");
-        document.body.removeChild(textarea);
-      } catch {
-        success = false;
-      }
-    }
-
-    if (success) {
+    if (result.ok) {
       setCopied(true);
       showToast(language === "ar" ? "تم النسخ!" : "Copied!", "success");
       setTimeout(() => setCopied(false), 2500);
@@ -63,24 +33,24 @@ export default function ShareLinkSection({ language, showToast }: ShareLinkSecti
   };
 
   const handleShare = async () => {
-    const urlToShare = typeof window !== "undefined" ? window.location.href : currentUrl;
+    const shareTitle =
+      language === "ar" ? "كتب البرمجة" : "Programming Books";
+    const result = await shareStoreLink(shareTitle, STORE_SHARE_URL);
 
-    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-      try {
-        await navigator.share({
-          title: document.title,
-          url: urlToShare,
-        });
-        return;
-      } catch (err: unknown) {
-        if ((err as { name?: string })?.name === "AbortError") {
-          return;
-        }
-        // Fallback to copying the link if Web Share fails
-      }
+    if (result.cancelled || result.shared) {
+      return;
     }
 
-    await copyToClipboard();
+    if (result.ok) {
+      setCopied(true);
+      showToast(language === "ar" ? "تم النسخ!" : "Copied!", "success");
+      setTimeout(() => setCopied(false), 2500);
+    } else {
+      showToast(
+        language === "ar" ? "تعذر نسخ الرابط" : "Could not copy link",
+        "error"
+      );
+    }
   };
 
   return (
@@ -115,9 +85,9 @@ export default function ShareLinkSection({ language, showToast }: ShareLinkSecti
               type="text"
               readOnly
               dir="ltr"
-              value={currentUrl}
+              value={STORE_SHARE_URL}
               onClick={(e) => (e.target as HTMLInputElement).select()}
-              aria-label={language === "ar" ? "رابط الصفحة الحالية" : "Current page URL"}
+              aria-label={language === "ar" ? "رابط المتجر للمشاركة" : "Store share URL"}
               className="flex-1 min-w-0 bg-slate-950/70 border border-white/10 rounded-xl px-4 py-3 text-xs sm:text-sm font-mono text-white/80 focus:border-emerald-500/50 outline-none truncate"
             />
 

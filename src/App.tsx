@@ -45,6 +45,7 @@ import LoginModal from "./components/LoginModal";
 import CustomerReviews from "./components/CustomerReviews";
 import PolicySection from "./components/PolicySection";
 import ShareLinkSection from "./components/ShareLinkSection";
+import { STORE_SHARE_URL, resolveStoreSiteUrl } from "./utils/storeShareUrl";
 import SiteSupportAIAssistant from "./components/SiteSupportAIAssistant";
 import StoreTicketsSection, {
   CustomerTicketRepliesPanel,
@@ -149,7 +150,7 @@ export default function App() {
       telegram: storedSocial.telegram,
       subscriptionLink: "https://t.me/KUTUB_ALBARMAJA",
       adminCode: "112233",
-      siteUrl: "https://ais-pre-th7szvh5bkz73d36yia4ya-167173323993.europe-west2.run.app",
+      siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
       bingVerification: "",
       pinterestVerification: ""
@@ -298,7 +299,7 @@ export default function App() {
           telegram: resolvedSocial.telegram,
           subscriptionLink: data.subscriptionLink || "",
           adminCode: data.adminCode || "",
-          siteUrl: data.siteUrl || "https://ais-pre-th7szvh5bkz73d36yia4ya-167173323993.europe-west2.run.app",
+          siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
           bingVerification: data.bingVerification || "",
           pinterestVerification: data.pinterestVerification || ""
@@ -1091,6 +1092,12 @@ export default function App() {
 
               {user && (
                 <div className="flex items-center gap-1 md:gap-1.5">
+                  <span
+                    className="hidden lg:inline-block max-w-[140px] truncate text-[11px] font-bold text-emerald-300/90 px-2"
+                    title={user.email || user.displayName || ""}
+                  >
+                    {user.displayName || user.email}
+                  </span>
                   {!isAuthorizedAdmin && (
                     <>
                       {shouldShowAdminCodeButton(user) && (

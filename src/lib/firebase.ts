@@ -1,6 +1,15 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { initializeFirestore } from 'firebase/firestore';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+  browserLocalPersistence,
+  signInWithPopup,
+  signOut,
+  onAuthStateChanged,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import { initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -10,7 +19,65 @@ export const db = initializeFirestore(app, {
 }, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-import { doc, getDocFromServer } from 'firebase/firestore';
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({
+  prompt: 'select_account',
+});
+
+export interface GoogleSignInResult {
+  user: FirebaseUser | null;
+  error: string | null;
+  code?: string;
+}
+
+/**
+ * تسجيل الدخول عبر Google مع حفظ الجلسة محلياً لتفادي فقدانها في Chrome
+ */
+export async function signInWithGoogle(): Promise<GoogleSignInResult> {
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+    const result = await signInWithPopup(auth, googleProvider);
+    return { user: result.user, error: null };
+  } catch (error: unknown) {
+    const errObj = error as { code?: string; message?: string };
+    const code = errObj?.code || '';
+    let message = 'تعذر إتمام تسجيل الدخول عبر Google.';
+    if (code === 'auth/popup-blocked') {
+      message = 'المتصفح منع النافذة المنبثقة. اسمح بالنوافذ المنبثقة ثم أعد المحاولة.';
+    } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      message = 'تم إغلاق نافذة تسجيل الدخول قبل إكمال العملية.';
+    } else if (code === 'auth/network-request-failed') {
+      message = 'تحقق من اتصال الإنترنت ثم أعد المحاولة.';
+    } else if (code === 'auth/unauthorized-domain') {
+      const domain = typeof window !== 'undefined' ? window.location.hostname : '';
+      message = `النطاق ${domain} غير مصرح به في Firebase Console. يرجى إضافته إلى Authorized Domains.`;
+    } else if (errObj?.message) {
+      message = errObj.message;
+    }
+    return { user: null, error: message, code };
+  }
+}
+
+/**
+ * تسجيل الخروج من الحساب
+ */
+export async function logoutUser(): Promise<{ error: string | null }> {
+  try {
+    await signOut(auth);
+    return { error: null };
+  } catch {
+    return { error: 'تعذر تسجيل الخروج حالياً.' };
+  }
+}
+
+/**
+ * مراقبة حالة المستخدم وتحديث واجهة الموقع تلقائياً
+ */
+export function watchAuthState(onUserChange: (user: FirebaseUser | null) => void) {
+  return onAuthStateChanged(auth, (user) => {
+    onUserChange(user || null);
+  });
+}
 
 export function isOfflineFirestoreError(error: unknown): boolean {
   const code = (error as { code?: string })?.code;

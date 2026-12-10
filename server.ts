@@ -15,6 +15,7 @@ import {
   onSupportTicketCreated,
   sendPromoOfferEmails,
   sendTicketReplyEmail,
+  verifySmtpConnection,
 } from "./server/notifications";
 import { books as staticBooks } from "./src/data/books";
 import { CURRENCY_CONFIG } from "./src/constants";
@@ -681,6 +682,16 @@ async function startServer() {
       createdAt: parsed.data.createdAt,
     });
 
+    if (!notifyResult.sent) {
+      const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار التذكرة بالبريد الإلكتروني.";
+      return res.status(500).json({
+        ok: false,
+        message: errMsg,
+        error: errMsg,
+        notifyResult,
+      });
+    }
+
     return res.status(200).json({
       ok: true,
       message: "تم إرسال الإشعار إلى البريد الإلكتروني.",
@@ -711,6 +722,11 @@ async function startServer() {
         currency: order.currency,
       });
 
+      if (!notifyResult.sent) {
+        const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الطلب الجديد.";
+        return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+      }
+
       return res.status(200).json({
         ok: true,
         message: "تم إرسال الإشعار إلى البريد الإلكتروني.",
@@ -738,6 +754,11 @@ async function startServer() {
       reply: parsed.data.reply,
       subject: parsed.data.subject,
     });
+
+    if (!notifyResult.sent) {
+      const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الرد إلى بريد العميل.";
+      return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+    }
 
     return res.status(200).json({
       ok: true,
@@ -769,11 +790,21 @@ async function startServer() {
         currency: parsed.data.currency,
       });
 
+      if (!notifyResult.sent) {
+        const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الطلب.";
+        return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+      }
+
       return res.status(200).json({ ok: true, notifyResult });
     }
   );
 
   // Unified /api/email/* endpoints
+  app.get("/api/email/verify", async (_req: Request, res: Response) => {
+    const status = await verifySmtpConnection();
+    return res.status(status.ok ? 200 : 500).json(status);
+  });
+
   app.post("/api/email/new-ticket", contactLimiter, handleTicketEmailNotification);
 
   app.post("/api/email/new-order", contactLimiter, async (req: Request, res: Response) => {
@@ -794,6 +825,11 @@ async function startServer() {
       amount: parsed.data.amount ?? "-",
       currency: parsed.data.currency,
     });
+
+    if (!notifyResult.sent) {
+      const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الطلب الجديد.";
+      return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+    }
 
     return res.status(200).json({ ok: true, notifyResult });
   });
@@ -817,6 +853,11 @@ async function startServer() {
       notificationSent: false,
     });
 
+    if (!notifyResult.sent) {
+      const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الموافقة للزبون.";
+      return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+    }
+
     return res.status(200).json({ ok: true, notifyResult });
   });
 
@@ -837,6 +878,11 @@ async function startServer() {
       reply: parsed.data.reply,
       subject: parsed.data.subject,
     });
+
+    if (!notifyResult.sent) {
+      const errMsg = notifyResult.error || notifyResult.reason || "فشل إرسال إشعار الرد إلى بريد العميل.";
+      return res.status(500).json({ ok: false, message: errMsg, error: errMsg, notifyResult });
+    }
 
     return res.status(200).json({
       ok: true,
@@ -868,12 +914,21 @@ async function startServer() {
       });
     }
 
+    if (!notifyResult.sent) {
+      const errMsg = notifyResult.error || notifyResult.reason || "تعذر إرسال البريد الإلكتروني.";
+      return res.status(500).json({
+        ok: false,
+        count: notifyResult.count,
+        message: errMsg,
+        error: errMsg,
+        notifyResult,
+      });
+    }
+
     return res.status(200).json({
-      ok: notifyResult.sent,
+      ok: true,
       count: notifyResult.count,
-      message: notifyResult.sent
-        ? `تم إرسال إشعار العرض الجديد إلى ${notifyResult.count} بريد بنجاح.`
-        : notifyResult.reason || notifyResult.error || "تعذر إرسال البريد الإلكتروني.",
+      message: `تم إرسال إشعار العرض الجديد إلى ${notifyResult.count} بريد بنجاح.`,
       notifyResult,
     });
   });

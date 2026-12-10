@@ -1,12 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import { 
-  onAuthStateChanged, 
-  signInWithPopup, 
-  signInWithRedirect,
-  getRedirectResult,
-  GoogleAuthProvider, 
-  OAuthProvider,
-  signOut,
   RecaptchaVerifier,
   signInWithPhoneNumber,
   sendSignInLinkToEmail,
@@ -35,7 +28,16 @@ import {
   getDocs,
   deleteDoc
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, isOfflineFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isOfflineFirestoreError,
+  logoutUser,
+  signInWithGoogle,
+  watchAuthState,
+  OperationType,
+} from '../lib/firebase';
 import { UserProfile, Order, Currency, CartItem, Book, AppNotification } from '../types';
 import { FOUNDER_EMAIL, MANAGER_EMAIL, getUserRoleInfo, isFounderEmail, isPermanentAdminEmail } from '../utils/roleAndBanGuard';
 import { getOrCreateDeviceId } from '../utils/usersBanControls';
@@ -260,12 +262,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [localDeviceId]);
 
   useEffect(() => {
-    // Handle redirect result
-    getRedirectResult(auth).catch((error) => {
-      console.error("Redirect login error:", error);
-    });
-
-    // Handle email link redirect
+    // Handle email link redirect if returning from passwordless email link
     if (isSignInWithEmailLink(auth, window.location.href)) {
       let email = window.localStorage.getItem('emailForSignIn');
       if (!email) {
@@ -286,7 +283,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     let unsubscribeProfile: (() => void) | null = null;
     let unsubscribeNotifs: (() => void) | null = null;
 
-    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+    const unsubscribeAuth = watchAuthState(async (user) => {
       // Clean up previous subscriptions
       if (unsubscribeOrders) {
         unsubscribeOrders();
@@ -511,59 +508,15 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const login = async () => {
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({
-      prompt: 'select_account'
-    });
-    
-    // In an iframe (AI Studio preview), signInWithRedirect often fails.
-    // Try signInWithPopup first even on mobile, as it's more reliable in iframes if not blocked.
-    const isInIframe = window.self !== window.top;
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    
-    try {
-      // If we are in an iframe, try popup first regardless of mobile
-      if (isInIframe) {
-        console.log("In iframe, attempting signInWithPopup");
-        await signInWithPopup(auth, provider);
-      } else if (isMobile) {
-        console.log("Mobile device, attempting signInWithRedirect");
-        await signInWithRedirect(auth, provider);
-      } else {
-        console.log("Desktop, attempting signInWithPopup");
-        await signInWithPopup(auth, provider);
+    const { user: signedInUser, error, code } = await signInWithGoogle();
+    if (error || !signedInUser) {
+      const loginErr = new Error(error || "تعذر إتمام تسجيل الدخول عبر Google.");
+      if (code) {
+        (loginErr as any).code = code;
       }
-    } catch (error: any) {
-      console.error("Detailed Login Error:", {
-        code: error.code,
-        message: error.message,
-        name: error.name,
-        stack: error.stack
-      });
-
-      if (error.code === 'auth/popup-closed-by-user') {
-        return;
-      }
-      
-      // Fallback to redirect if popup is blocked and we haven't tried it yet
-      if (error.code === 'auth/popup-blocked' || error.code === 'auth/cancelled-popup-request') {
-        console.log("Popup blocked or cancelled, falling back to redirect...");
-        try {
-          await signInWithRedirect(auth, provider);
-          return;
-        } catch (e) {
-          console.error("Fallback redirect failed:", e);
-        }
-      }
-
-      // Special handling for domain not authorized
-      if (error.code === 'auth/unauthorized-domain') {
-        const domain = window.location.hostname;
-        throw new Error(`Domain ${domain} is not authorized in Firebase Console. Please add it to Authorized Domains.`);
-      }
-
-      throw error;
+      throw loginErr;
     }
+    setUser(signedInUser);
   };
 
   const loginWithEmail = async (email: string, password: string) => {
@@ -619,7 +572,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         console.error("Logout cleanup failed:", e);
       }
     }
-    await signOut(auth);
+    const { error } = await logoutUser();
+    if (error) {
+      throw new Error(error);
+    }
     setCart([]); // Clear cart locally on logout
     handleLogoutCleanup();
     try {
