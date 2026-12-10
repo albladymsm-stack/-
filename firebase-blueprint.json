@@ -136,7 +136,6 @@
         "instagram": { "type": "string" },
         "tiktok": { "type": "string" },
         "telegram": { "type": "string" },
-        "subscriptionLink": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
     },

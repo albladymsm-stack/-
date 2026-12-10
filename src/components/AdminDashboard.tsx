@@ -6,7 +6,6 @@ import { db, auth, handleFirestoreError, OperationType } from "../lib/firebase";
 import { collection, query, onSnapshot, doc, updateDoc, orderBy, serverTimestamp, getDoc, setDoc, getDocs, deleteDoc, addDoc, deleteField } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
 import { useFirebase } from "../context/FirebaseContext";
-import { books as staticBooks } from "../data/books";
 import { CATEGORY_AR_MAP, cleanAllProducts, normalizeCategoryKey, translateCategory, translateCategoryToArabic } from "../utils/productCleaner";
 import {
   DEFAULT_SOCIAL_LINKS,
@@ -229,7 +228,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       instagram: storedSocial.instagram,
       tiktok: storedSocial.tiktok,
       telegram: storedSocial.telegram,
-      subscriptionLink: "",
       adminCode: "",
       siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
@@ -584,7 +582,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           instagram: resolvedSocial.instagram,
           tiktok: resolvedSocial.tiktok,
           telegram: resolvedSocial.telegram,
-          subscriptionLink: data.subscriptionLink || "",
           adminCode: data.adminCode || "",
           siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
@@ -658,6 +655,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       await setDoc(settingsRef, {
         ...settings,
         ...resolvedSocial,
+        subscriptionLink: deleteField(),
         updatedAt: serverTimestamp()
       }, { merge: true });
 
@@ -3309,27 +3307,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                     placeholder="e.g. ADMIN_SECRET_2024"
                   />
                 </div>
-              </div>
-
-              <div className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-6">
-                 <div className="flex items-center gap-3 mb-2">
-                   <div className="w-8 h-8 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-400">
-                     <ExternalLink size={18} />
-                   </div>
-                   <h3 className="text-lg font-black text-white">{language === 'ar' ? 'التجارب والاشتراكات' : 'Experience & Subscriptions'}</h3>
-                 </div>
-
-                 <div className="space-y-2">
-                   <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'رابط الاشتراك الشهري (قوقل/آخر)' : 'Monthly Subscription Link (Google/Other)'}</label>
-                   <p className="text-[9px] text-white/30 italic mb-2">{language === 'ar' ? 'هذا الرابط سيظهر للمستخدمين عند النقر على خيار الاشتراك الشهري.' : 'This link will appear to users when clicking the monthly subscription option.'}</p>
-                   <input 
-                     type="text"
-                     value={settings.subscriptionLink}
-                     onChange={(e) => setSettings({...settings, subscriptionLink: e.target.value})}
-                     className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                     placeholder="https://pay.google.com/..."
-                   />
-                 </div>
               </div>
 
               <div dir={language === 'ar' ? 'rtl' : 'ltr'} className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-4">

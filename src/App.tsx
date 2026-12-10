@@ -27,10 +27,8 @@ import {
   ShoppingBag,
   Trash2,
   ExternalLink,
-  Crown,
   Heart
 } from "lucide-react";
-import { books as staticBooks } from "./data/books";
 import { Book, BookRating, BookRatingSummary, CartItem, Currency, Language } from "./types";
 import { CURRENCY_CONFIG } from "./constants";
 import { translations } from "./translations";
@@ -60,7 +58,7 @@ import FollowUsSection, {
   saveStoredSocialLinks,
 } from "./components/FollowUsSection";
 import { useFirebase } from "./context/FirebaseContext";
-import { collection, onSnapshot, getDocs, getDoc, setDoc, doc, serverTimestamp, deleteDoc, updateDoc, query, limit } from "firebase/firestore";
+import { collection, onSnapshot, getDoc, setDoc, doc, serverTimestamp, deleteDoc, updateDoc, query, limit } from "firebase/firestore";
 import { db, handleFirestoreError, isOfflineFirestoreError, OperationType } from "./lib/firebase";
 import { normalizeCategoryKey, translateCategory } from "./utils/productCleaner";
 import {
@@ -101,7 +99,7 @@ export default function App() {
     notifyFounderAndManager,
     toggleWishlist
   } = useFirebase();
-  const [books, setBooks] = useState<Book[]>(staticBooks);
+  const [books, setBooks] = useState<Book[]>([]);
   // ... rest of states
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
@@ -148,8 +146,7 @@ export default function App() {
       instagram: storedSocial.instagram,
       tiktok: storedSocial.tiktok,
       telegram: storedSocial.telegram,
-      subscriptionLink: "https://t.me/KUTUB_ALBARMAJA",
-      adminCode: "112233",
+      adminCode: "",
       siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
       bingVerification: "",
@@ -297,7 +294,6 @@ export default function App() {
           instagram: resolvedSocial.instagram,
           tiktok: resolvedSocial.tiktok,
           telegram: resolvedSocial.telegram,
-          subscriptionLink: data.subscriptionLink || "",
           adminCode: data.adminCode || "",
           siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
@@ -393,83 +389,24 @@ export default function App() {
 
   }, [language, siteSettings]);
 
-  const hasSeededBooksRef = useRef(false);
-
-  useEffect(() => {
-    if (!isAuthorizedAdmin || hasSeededBooksRef.current) return;
-    let cancelled = false;
-    const booksRef = collection(db, "books");
-    
-    // Seed missing books without redundant per-book reads or offline crashes
-    const seedBooks = async () => {
-      try {
-        const snapshot = await getDocs(booksRef);
-        if (cancelled) return;
-        if (snapshot.metadata.fromCache && snapshot.empty) {
-          return;
-        }
-
-        const existingIds = new Set(snapshot.docs.map((d) => d.id));
-        const missingBooks = staticBooks.filter((book) => !existingIds.has(book.id));
-        
-        for (const book of missingBooks) {
-          if (cancelled) return;
-          const docRef = doc(db, "books", book.id);
-          await setDoc(docRef, {
-            title: book.title,
-            author: book.author,
-            price: book.price,
-            originalPrice: book.originalPrice || null,
-            saleEndDate: book.saleEndDate || null,
-            description: book.description,
-            category: book.category,
-            coverImage: book.coverImage,
-            fileUrl: book.fileUrl,
-            openInBrowser: book.openInBrowser || false,
-            unlimitedAccess: book.unlimitedAccess || false,
-            updatedAt: serverTimestamp()
-          });
-        }
-        hasSeededBooksRef.current = true;
-      } catch (err) {
-        if (isOfflineFirestoreError(err)) {
-          console.warn("Skipping book seeding while Firestore is offline.");
-        } else {
-          console.error("Error seeding books:", err);
-        }
-      }
-    };
-    
-    seedBooks();
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthorizedAdmin]); // Depend on isAuthorizedAdmin to trigger seeding once admin is identified
-
-  // Use a ref to track if Firestore has loaded to avoid flickering with static data
+  // Track whether initial Firestore books snapshot has completed
   const [firestoreLoaded, setFirestoreLoaded] = useState(false);
 
   useEffect(() => {
     const booksRef = collection(db, "books");
     const unsubscribe = onSnapshot(booksRef, (snapshot) => {
-      if (!snapshot.empty) {
-        const booksData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Book));
-        setBooks(booksData);
-        setFirestoreLoaded(true);
-      } else {
-        setBooks(staticBooks);
-        setFirestoreLoaded(true);
-      }
+      const booksData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Book));
+      setBooks(booksData);
+      setFirestoreLoaded(true);
     }, (error) => {
       console.error("Error listening to books:", error);
-      setBooks(staticBooks);
       setFirestoreLoaded(true);
     });
 
     return () => unsubscribe();
   }, []);
 
-  const displayBooks = useMemo(() => firestoreLoaded ? books : staticBooks, [firestoreLoaded, books]);
+  const displayBooks = books;
 
   const selectedBook = useMemo(
     () => (selectedBookId ? displayBooks.find((b) => b.id === selectedBookId) ?? null : null),
@@ -812,7 +749,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (displayBooks.length > 0 && cart.length > 0) {
+    if (firestoreLoaded && displayBooks.length > 0 && cart.length > 0) {
       const bookIds = new Set(displayBooks.map(b => b.id));
       cart.forEach(item => {
         if (!bookIds.has(item.id)) {
@@ -820,7 +757,7 @@ export default function App() {
         }
       });
     }
-  }, [displayBooks, cart]);
+  }, [firestoreLoaded, displayBooks, cart]);
 
   const t = translations[language];
 
@@ -1382,18 +1319,6 @@ export default function App() {
                       <ShoppingCart size={16} />
                     </a>
 
-                    {siteSettings.subscriptionLink && (
-                      <a 
-                        href={siteSettings.subscriptionLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`w-full sm:w-auto ${sizeClass(RESPONSIVE_SIZES.hero.ctaMobile, RESPONSIVE_SIZES.hero.ctaDesktop)} bg-amber-500 text-slate-950 font-bold hover:bg-white transition-all flex items-center justify-center gap-2 shadow-lg`}
-                      >
-                         <Crown size={16} className="text-slate-900" />
-                         <span>{language === 'ar' ? 'الاشتراك الشهري' : 'Monthly Subscription'}</span>
-                      </a>
-                    )}
-
                     {!user && (
                       <button 
                         onClick={() => setIsLoginOpen(true)}
@@ -1554,7 +1479,14 @@ export default function App() {
               </motion.div>
             )}
 
-            {filteredBooks.length > 0 && (
+            {!firestoreLoaded ? (
+              <div className="py-24 flex flex-col items-center justify-center gap-4">
+                <div className="w-10 h-10 border-4 border-emerald-500/15 border-t-emerald-500 rounded-full animate-spin" />
+                <p className="text-xs font-bold text-white/40">
+                  {language === 'ar' ? 'جاري تحميل الكتب...' : 'Loading books...'}
+                </p>
+              </div>
+            ) : filteredBooks.length > 0 ? (
               <CompactBooksCarousel
                 books={filteredBooks}
                 currency={currency}
@@ -1562,9 +1494,7 @@ export default function App() {
                 onSelectBook={openBookDetails}
                 onAddToCart={addToCart}
               />
-            )}
-
-            {filteredBooks.length === 0 && (
+            ) : (
               <motion.div 
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}

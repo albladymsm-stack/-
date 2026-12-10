@@ -129,11 +129,5 @@ export function cleanAllProducts<T extends Record<string, any>>(
     setProducts(cleaned);
   }
 
-  try {
-    localStorage.setItem("products", JSON.stringify(cleaned));
-  } catch (err) {
-    console.error("تعذر حفظ المنتجات بعد التنظيف:", err);
-  }
-
   return cleaned;
 }
