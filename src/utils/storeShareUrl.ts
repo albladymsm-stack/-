@@ -1,5 +1,5 @@
 export const STORE_SHARE_URL =
-  "https://kotob-albarmaja-q7o2n13tj-mahdi-58ff.vercel.app/";
+  "https://kotob-albarmaja-mahdi-58ff.vercel.app/";
 
 export function isLegacyPreviewUrl(url?: string): boolean {
   const cleaned = (url || "").trim().toLowerCase();
@@ -7,7 +7,8 @@ export function isLegacyPreviewUrl(url?: string): boolean {
   return (
     cleaned.includes("ais-dev-") ||
     cleaned.includes("ais-pre-") ||
-    cleaned.includes("europe-west2.run.app")
+    cleaned.includes("europe-west2.run.app") ||
+    cleaned.includes("kotob-albarmaja-q7o2n13tj-mahdi-58ff.vercel.app")
   );
 }
 

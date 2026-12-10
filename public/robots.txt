@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://kotob-albarmaja-q7o2n13tj-mahdi-58ff.vercel.app/sitemap.xml
+Sitemap: https://kotob-albarmaja-mahdi-58ff.vercel.app/sitemap.xml
