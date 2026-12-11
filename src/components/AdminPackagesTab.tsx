@@ -3,6 +3,7 @@ import { deleteDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { Trash2, Package, Check } from "lucide-react";
 import { Book, BookPackage, Language } from "../types";
 import { db, handleFirestoreError, OperationType } from "../lib/firebase";
+import { getSafeImageSrc } from "./StorePackagesSection";
 
 interface AdminPackagesTabProps {
   books: Book[];
@@ -211,7 +212,7 @@ export const AdminPackagesTab: React.FC<AdminPackagesTabProps> = ({
                     {isSelected && <Check size={12} strokeWidth={3} />}
                   </div>
                   <img
-                    src={book.coverImage}
+                    src={getSafeImageSrc(book.coverImage)}
                     alt={book.title}
                     className="w-10 h-12 object-cover rounded shrink-0 bg-slate-900"
                   />
@@ -237,7 +238,7 @@ export const AdminPackagesTab: React.FC<AdminPackagesTabProps> = ({
               {selectedBooks.slice(0, 4).map((b, idx) => (
                 <img
                   key={b.id}
-                  src={b.coverImage}
+                  src={getSafeImageSrc(b.coverImage)}
                   alt={b.title}
                   className={`w-full h-full object-cover rounded ${
                     selectedBooks.length === 3 && idx === 0 ? "col-span-2" : ""
@@ -288,7 +289,7 @@ export const AdminPackagesTab: React.FC<AdminPackagesTabProps> = ({
                   {pkg.books.slice(0, 4).map((b, idx) => (
                     <img
                       key={b.id}
-                      src={b.coverImage}
+                      src={getSafeImageSrc(b.coverImage)}
                       alt={b.title}
                       className={`w-full h-full object-cover rounded-xs ${
                         pkg.books.length === 3 && idx === 0 ? "col-span-2" : ""
