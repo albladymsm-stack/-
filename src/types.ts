@@ -14,6 +14,16 @@ export interface Book {
   isLuxury?: boolean;
 }
 
+export interface BookPackage {
+  id: string;
+  name: string;
+  price: number;
+  bookIds: string[];
+  books: Book[];
+  createdAt?: any;
+  updatedAt?: any;
+}
+
 export interface CartItem extends Book {
   quantity: number;
 }
@@ -87,11 +97,15 @@ export interface Review {
   createdAt: any;
 }
 
+export type CouponAudience = "new_users" | "first_order" | "all_users";
+
 export interface Coupon {
   id: string;
   code: string;
   type: 'percentage' | 'fixed';
   value: number;
+  audience?: CouponAudience;
+  usedBy?: string[];
   expiryDate: string;
   usageLimit: number;
   usageCount: number;

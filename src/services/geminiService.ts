@@ -29,6 +29,7 @@ export async function verifyBankReceipt(
   options?: {
     idToken?: string;
     bookIds?: string[];
+    packageId?: string | null;
     couponCode?: string | null;
   }
 ): Promise<ReceiptVerificationResult> {
@@ -42,6 +43,7 @@ export async function verifyBankReceipt(
       imageBase64,
       mimeType,
       bookIds: options?.bookIds,
+      ...(options?.packageId ? { packageId: options.packageId } : {}),
       couponCode: options?.couponCode ?? null,
       expectedAmount,
       expectedCurrency,

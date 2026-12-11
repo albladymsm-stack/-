@@ -29,12 +29,13 @@ import {
   ExternalLink,
   Heart
 } from "lucide-react";
-import { Book, BookRating, BookRatingSummary, CartItem, Currency, Language } from "./types";
+import { Book, BookPackage, BookRating, BookRatingSummary, CartItem, Currency, Language } from "./types";
 import { CURRENCY_CONFIG } from "./constants";
 import { translations } from "./translations";
 import BookCard from "./components/BookCard";
 import LuxuryBooksCarousel from "./components/LuxuryBooksCarousel";
 import { CompactBooksCarousel } from "./components/CompactSliders";
+import { StorePackagesSection } from "./components/StorePackagesSection";
 import BookDetailsModal from "./components/BookDetailsModal";
 import CheckoutModal from "./components/CheckoutModal";
 import AdminDashboard from "./components/AdminDashboard";
@@ -100,6 +101,8 @@ export default function App() {
     toggleWishlist
   } = useFirebase();
   const [books, setBooks] = useState<Book[]>([]);
+  const [rawPackages, setRawPackages] = useState<Array<{ id: string; name: string; price: number; bookIds: string[]; createdAt?: any }>>([]);
+  const [selectedPackageForCheckout, setSelectedPackageForCheckout] = useState<BookPackage | null>(null);
   // ... rest of states
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
@@ -403,10 +406,55 @@ export default function App() {
       setFirestoreLoaded(true);
     });
 
-    return () => unsubscribe();
+    const packagesQuery = query(collection(db, "packages"), limit(100));
+    const unsubscribePackages = onSnapshot(packagesQuery, (snapshot) => {
+      const pkgsData = snapshot.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as {
+            name?: string;
+            price?: number;
+            bookIds?: string[];
+            createdAt?: any;
+          };
+          return {
+            id: docSnap.id,
+            name: String(data.name || ""),
+            price: Number(data.price || 0),
+            bookIds: Array.isArray(data.bookIds) ? data.bookIds : [],
+            createdAt: data.createdAt,
+          };
+        })
+        .sort((a, b) => {
+          const aTime = a.createdAt?.toMillis?.() ?? (Number(a.id.replace("PKG_", "")) || 0);
+          const bTime = b.createdAt?.toMillis?.() ?? (Number(b.id.replace("PKG_", "")) || 0);
+          return bTime - aTime;
+        });
+      setRawPackages(pkgsData);
+    }, (error) => {
+      console.error("Error listening to packages:", error);
+    });
+
+    return () => {
+      unsubscribe();
+      unsubscribePackages();
+    };
   }, []);
 
   const displayBooks = books;
+
+  const packages = useMemo<BookPackage[]>(() => {
+    const bookMap = new Map(displayBooks.map((b) => [b.id, b]));
+    return rawPackages.map((raw) => ({
+      id: raw.id,
+      name: raw.name,
+      price: raw.price,
+      bookIds: raw.bookIds,
+      books: raw.bookIds
+        .map((bid) => bookMap.get(bid))
+        .filter((b): b is Book => Boolean(b)),
+      createdAt: raw.createdAt,
+    }));
+  }, [rawPackages, displayBooks]);
 
   const selectedBook = useMemo(
     () => (selectedBookId ? displayBooks.find((b) => b.id === selectedBookId) ?? null : null),
@@ -797,6 +845,12 @@ export default function App() {
     if (!existing) {
       showToast(language === 'ar' ? `تمت إضافة ${book.title} للسلة` : `Added ${book.title} to cart`, "success");
     }
+  };
+
+  const handleOrderPackage = (pkg: BookPackage) => {
+    if (isBanned) return;
+    setSelectedPackageForCheckout(pkg);
+    setIsCheckoutOpen(true);
   };
 
   const removeFromCart = (id: string) => {
@@ -1508,6 +1562,14 @@ export default function App() {
           </div>
         </section>
 
+        {/* Bundles / Packages Section */}
+        <StorePackagesSection
+          packages={packages}
+          currency={currency}
+          language={language}
+          onOrderPackage={handleOrderPackage}
+        />
+
         {/* Customer Reviews Section */}
         <CustomerReviews 
           language={language} 
@@ -2182,9 +2244,19 @@ export default function App() {
 
       <CheckoutModal 
         isOpen={isCheckoutOpen} 
-        onClose={() => setIsCheckoutOpen(false)} 
-        onSuccess={() => clearCart()}
+        onClose={() => {
+          setIsCheckoutOpen(false);
+          setSelectedPackageForCheckout(null);
+        }} 
+        onSuccess={() => {
+          if (selectedPackageForCheckout) {
+            setSelectedPackageForCheckout(null);
+          } else {
+            clearCart();
+          }
+        }}
         cartItems={cart} 
+        activePackage={selectedPackageForCheckout}
         total={cartTotal} 
         currency={currency}
         language={language}

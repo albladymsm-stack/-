@@ -144,10 +144,78 @@ async function fetchServerBookPriceSar(bookId: string): Promise<number | null> {
   return staticBook ? staticBook.price : null;
 }
 
+async function fetchServerPackagePriceSar(packageId: string): Promise<number | null> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(packageId)) return null;
+
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+  if (!projectId || projectId === "remixed-project-id") return null;
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents/packages/${encodeURIComponent(packageId)}`;
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const docJson = (await resp.json()) as {
+      fields?: Record<string, Record<string, unknown>>;
+    };
+    const priceVal = readFirestoreNumber(docJson?.fields?.price);
+    return priceVal !== null && priceVal >= 0 ? priceVal : null;
+  } catch {
+    return null;
+  }
+}
+
+async function hasUserPreviousOrders(
+  projectId: string,
+  databaseId: string,
+  userId: string,
+  bearerToken: string
+): Promise<boolean> {
+  if (!userId) return true;
+  try {
+    const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
+    const resp = await fetch(queryUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${bearerToken}`,
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "orders" }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "userId" },
+              op: "EQUAL",
+              value: { stringValue: userId },
+            },
+          },
+          limit: 10,
+        },
+      }),
+    });
+    if (!resp.ok) return true;
+    const rows = (await resp.json()) as Array<{
+      document?: { fields?: Record<string, { stringValue?: string }> };
+    }>;
+    return rows.some((r) => {
+      const st = r.document?.fields?.status?.stringValue || "";
+      return st === "approved" || st === "pending" || st === "pending_manual_review";
+    });
+  } catch {
+    return true;
+  }
+}
+
 async function fetchValidCouponDiscount(
   couponCode: string,
   subtotalInCurrency: number,
-  bearerToken: string
+  bearerToken: string,
+  userId?: string
 ): Promise<number> {
   const normalized = couponCode.trim().toUpperCase();
   if (!normalized || normalized.length > 64) return 0;
@@ -197,17 +265,30 @@ async function fetchValidCouponDiscount(
 
     if (!resp.ok) return 0;
     const rows = (await resp.json()) as Array<{
-      document?: { fields?: Record<string, Record<string, unknown>> };
+      document?: { fields?: Record<string, any> };
     }>;
     const fields = rows?.[0]?.document?.fields;
     if (!fields) return 0;
 
     const expiryStr = typeof fields.expiryDate?.stringValue === "string" ? fields.expiryDate.stringValue : "";
-    if (expiryStr && new Date(expiryStr) < new Date()) return 0;
+    if (expiryStr && new Date(expiryStr) < new Date(new Date().setHours(0, 0, 0, 0))) return 0;
 
     const usageLimit = readFirestoreNumber(fields.usageLimit) ?? 0;
     const usageCount = readFirestoreNumber(fields.usageCount) ?? 0;
     if (usageLimit > 0 && usageCount >= usageLimit) return 0;
+
+    // Enforce single use per user
+    const usedByValues: Array<{ stringValue?: string }> = fields.usedBy?.arrayValue?.values || [];
+    if (userId && usedByValues.some((v) => v?.stringValue === userId)) {
+      return 0;
+    }
+
+    // Enforce coupon audience (first_order / new_users)
+    const audience = typeof fields.audience?.stringValue === "string" ? fields.audience.stringValue : "all_users";
+    if ((audience === "first_order" || audience === "new_users") && userId) {
+      const prevOrders = await hasUserPreviousOrders(projectId, databaseId, userId, bearerToken);
+      if (prevOrders) return 0;
+    }
 
     const couponType = typeof fields.type?.stringValue === "string" ? fields.type.stringValue : "";
     const couponValue = readFirestoreNumber(fields.value) ?? 0;
@@ -417,6 +498,7 @@ const verifyReceiptSchema = z.object({
     .min(1)
     .max(100)
     .optional(),
+  packageId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/).optional(),
   couponCode: z.string().trim().max(64).nullable().optional(),
   expectedAmount: z
     .number()
@@ -595,11 +677,26 @@ async function startServer() {
         });
       }
 
-      const { imageBase64, mimeType, bookIds, couponCode, expectedAmount, expectedCurrency, language } = parsed.data;
+      const { imageBase64, mimeType, bookIds, packageId, couponCode, expectedAmount, expectedCurrency, language } = parsed.data;
 
       let authoritativeAmount = typeof expectedAmount === "number" ? expectedAmount : 0;
 
-      if (bookIds && bookIds.length > 0) {
+      if (packageId) {
+        const packagePriceSar = await fetchServerPackagePriceSar(packageId);
+        if (packagePriceSar === null) {
+          return res.status(400).json({
+            accepted: false,
+            error: "البكج المطلوب غير موجود في المتجر.",
+          });
+        }
+        const currencyRate =
+          (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
+        const subtotalInCurrency = packagePriceSar * currencyRate;
+        const discount = couponCode && req.bearerToken
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken, req.verifiedUser?.uid)
+          : 0;
+        authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
+      } else if (bookIds && bookIds.length > 0) {
         const pricesSar = await Promise.all(bookIds.map((id) => fetchServerBookPriceSar(id)));
         if (pricesSar.some((p) => p === null)) {
           return res.status(400).json({
@@ -612,7 +709,7 @@ async function startServer() {
           (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
         const subtotalInCurrency = subtotalSar * currencyRate;
         const discount = couponCode && req.bearerToken
-          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken)
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken, req.verifiedUser?.uid)
           : 0;
         authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
       } else if (typeof expectedAmount !== "number") {

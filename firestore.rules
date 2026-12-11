@@ -196,6 +196,35 @@ service cloud.firestore {
       }
     }
 
+    // -- Collection: Packages (Book Bundles) --
+    match /packages/{packageId} {
+      allow get: if isValidId(packageId);
+      allow list: if true;
+      allow create: if isAdmin() &&
+        isValidId(packageId) &&
+        isValidPackage(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(packageId) &&
+        isValidPackage(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'price', 'bookIds', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(packageId);
+
+      function isValidPackage(data) {
+        return data.keys().hasAll(['name', 'price', 'bookIds', 'createdAt', 'updatedAt']) &&
+               data.keys().hasOnly(['name', 'price', 'bookIds', 'createdAt', 'updatedAt']) &&
+               data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+               data.price is number && data.price >= 0 &&
+               data.bookIds is list && data.bookIds.size() >= 2 && data.bookIds.size() <= 50 &&
+               data.bookIds[0] is string && data.bookIds[1] is string &&
+               data.createdAt is timestamp &&
+               data.updatedAt is timestamp;
+      }
+    }
+
     // -- Admin Registration Secrets --
     match /admin_registration/{code} {
       allow get: if isSignedIn(); // Allow get if they know the code
@@ -352,8 +381,12 @@ service cloud.firestore {
       allow update: if isSignedIn() && (
         isAdmin() || (
           isValidCoupon(incoming()) && 
-          incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) && 
+          incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'usedBy', 'updatedAt']) && 
           incoming().usageCount == existing().usageCount + 1 && 
+          !(request.auth.uid in existing().get('usedBy', [])) &&
+          'usedBy' in incoming() &&
+          request.auth.uid in incoming().usedBy &&
+          incoming().usedBy.size() == existing().get('usedBy', []).size() + 1 &&
           (incoming().updatedAt == request.time || !('updatedAt' in incoming()))
         )
       );
@@ -364,7 +397,9 @@ service cloud.firestore {
                data.code is string && data.code.size() <= 50 &&
                data.type in ['percentage', 'fixed'] &&
                data.value is number && data.value > 0 &&
-               data.expiryDate is string &&
+               (!('audience' in data) || data.audience in ['all_users', 'first_order', 'new_users']) &&
+               (!('usedBy' in data) || (data.usedBy is list && data.usedBy.size() <= 10000 && (data.usedBy.size() == 0 || data.usedBy[0] is string))) &&
+               data.expiryDate is string && data.expiryDate.size() <= 64 &&
                data.usageLimit is number &&
                data.usageCount is number &&
                data.active is bool &&

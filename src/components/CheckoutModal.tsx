@@ -1,23 +1,25 @@
 import { motion, AnimatePresence } from "motion/react";
 import { X, CreditCard, CheckCircle2, ShieldCheck, LogIn, Upload, Check, Ticket, ArrowRight, ArrowLeft, Smartphone } from "lucide-react";
-import { CartItem, Currency, Language, Coupon } from "../types";
+import { BookPackage, CartItem, Currency, Language, Coupon } from "../types";
 import { CURRENCY_CONFIG } from "../constants";
 import React, { useState, useRef } from "react";
 import { translations } from "../translations";
 import { db, handleFirestoreError, OperationType } from "../lib/firebase";
-import { collection, query, where, getDocs, limit, updateDoc, doc, increment, serverTimestamp } from "firebase/firestore";
+import { collection, query, where, getDocs, limit, updateDoc, doc, increment, arrayUnion, serverTimestamp } from "firebase/firestore";
 import { useFirebase } from "../context/FirebaseContext";
 import { ToastType } from "./Toast";
 import { ConfirmationResult } from "firebase/auth";
 import { paymentService } from "../services/paymentService";
 import { verifyBankReceipt } from "../services/geminiService";
 import { notifyNewBookOrderPending } from "../utils/adminNotifications";
+import { buildCouponUserContext, validateCouponForUser } from "../utils/couponValidation";
 
 interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
   cartItems: CartItem[];
+  activePackage?: BookPackage | null;
   total: number;
   currency: Currency;
   language: Language;
@@ -26,7 +28,7 @@ interface CheckoutModalProps {
   onPolicyAgreedChange: (agreed: boolean) => void;
 }
 
-export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, total, currency, language, showToast, agreedToPolicy, onPolicyAgreedChange }: CheckoutModalProps) {
+export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, activePackage, total, currency, language, showToast, agreedToPolicy, onPolicyAgreedChange }: CheckoutModalProps) {
   const [step, setStep] = useState<"auth" | "details" | "processing" | "success">("auth");
   const [paymentMethod, setPaymentMethod] = useState<"bank">("bank");
   const [showPolicyOverlay, setShowPolicyOverlay] = useState(false);
@@ -42,7 +44,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
   const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const { user, login, createOrder, requestNotificationPermission } = useFirebase();
+  const { user, profile, myOrders, login, createOrder, requestNotificationPermission } = useFirebase();
   const t = translations[language];
 
   const convert = (price: number) => {
@@ -218,23 +220,23 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
       }
 
       const couponData = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as Coupon;
-      
-      // Check expiry
-      if (new Date(couponData.expiryDate) < new Date()) {
-        showToast("هذا الكود منتهي الصلاحية.", "error");
-        setAppliedCoupon(null);
-        return;
-      }
+      const couponUserContext = buildCouponUserContext({
+        uid: user?.uid,
+        email: user?.email,
+        creationTime: user?.metadata?.creationTime,
+        myOrders,
+        profile,
+      });
 
-      // Check usage limit
-      if (couponData.usageLimit > 0 && couponData.usageCount >= couponData.usageLimit) {
-        showToast("وصل هذا الكود للحد الأقصى للاستخدام.", "error");
+      const validation = validateCouponForUser(couponData, couponUserContext);
+      if (!validation.valid) {
+        showToast(validation.message, "error");
         setAppliedCoupon(null);
         return;
       }
 
       setAppliedCoupon(couponData);
-      showToast("تم تطبيق كود الخصم بنجاح.", "success");
+      showToast(validation.message, "success");
     } catch (error) {
       console.error("Coupon validation error:", error);
       showToast("حدث خطأ أثناء التحقق من كود الخصم.", "error");
@@ -243,9 +245,11 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
     }
   };
 
+  const effectiveTotal = activePackage ? activePackage.price : total;
+
   const calculateDiscount = () => {
     if (!appliedCoupon) return 0;
-    const subtotal = convert(total);
+    const subtotal = convert(effectiveTotal);
     if (appliedCoupon.type === 'percentage') {
       return (subtotal * appliedCoupon.value) / 100;
     } else {
@@ -253,7 +257,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
     }
   };
 
-  const finalTotal = Math.max(0, convert(total) - calculateDiscount());
+  const finalTotal = Math.max(0, convert(effectiveTotal) - calculateDiscount());
 
   const fileToBase64 = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -391,13 +395,31 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
       return;
     }
 
+    if (appliedCoupon) {
+      const couponUserContext = buildCouponUserContext({
+        uid: user.uid,
+        email: user.email,
+        creationTime: user.metadata?.creationTime,
+        myOrders,
+        profile,
+      });
+      const couponCheck = validateCouponForUser(appliedCoupon, couponUserContext);
+      if (!couponCheck.valid) {
+        setAppliedCoupon(null);
+        showToast(couponCheck.message, "error");
+        return;
+      }
+    }
+
     setAiRejectionMessage("");
     setStep("processing");
 
     try {
-      const expandedBookIds = cartItems.flatMap((item) =>
-        Array.from({ length: Math.max(1, item.quantity || 1) }, () => item.id)
-      );
+      const expandedBookIds = activePackage
+        ? activePackage.books.map((b) => b.id)
+        : cartItems.flatMap((item) =>
+            Array.from({ length: Math.max(1, item.quantity || 1) }, () => item.id)
+          );
       const idToken = await user.getIdToken();
 
       let transactionId = "BANK_TRANSFER_PENDING";
@@ -423,6 +445,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
             {
               idToken,
               bookIds: expandedBookIds,
+              packageId: activePackage?.id || null,
               couponCode: appliedCoupon?.code || null,
             }
           );
@@ -461,7 +484,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
           customerEmail: user.email || "",
           bookIds: Array.from(new Set(expandedBookIds)),
           total: verifiedTotal,
-          subtotal: convert(total),
+          subtotal: convert(effectiveTotal),
           discountAmount: calculateDiscount(),
           couponCode: appliedCoupon?.code || null,
           currency,
@@ -476,12 +499,13 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
       );
 
       if (orderStatus === "pending" || orderStatus === "pending_manual_review") {
-        const productNameSummary =
-          cartItems
-            .map((item) => item.title)
-            .filter(Boolean)
-            .join("، ")
-            .slice(0, 280) || "منتج رقمي";
+        const productNameSummary = activePackage
+          ? `بكج: ${activePackage.name}`.slice(0, 280)
+          : cartItems
+              .map((item) => item.title)
+              .filter(Boolean)
+              .join("، ")
+              .slice(0, 280) || "منتج رقمي";
 
         void notifyNewBookOrderPending(
           {
@@ -504,11 +528,12 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
         return;
       }
 
-      // Increment coupon usage count
+      // Increment coupon usage count & mark current user in usedBy (single-use per user)
       if (appliedCoupon) {
         const couponRef = doc(db, "coupons", appliedCoupon.id);
         await updateDoc(couponRef, {
           usageCount: increment(1),
+          usedBy: arrayUnion(user.uid),
           updatedAt: serverTimestamp(),
         });
       }
@@ -707,10 +732,21 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, t
                     )}
                   </div>
 
+                  {activePackage && (
+                    <div className="bg-emerald-500/10 border border-emerald-500/20 p-4 rounded-2xl mb-3 space-y-1.5">
+                      <p className="text-xs font-black text-emerald-400">
+                        {language === 'ar' ? `البكج المختار: ${activePackage.name}` : `Selected Bundle: ${activePackage.name}`}
+                      </p>
+                      <p className="text-[11px] text-white/60">
+                        {activePackage.books.map((b) => b.title).join(" + ")}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="space-y-2 px-2 pb-2">
                     <div className="flex justify-between items-center opacity-50">
                       <p className="text-[10px] font-bold text-white/40 uppercase tracking-widest">{language === 'ar' ? 'المجموع الفرعي' : 'Subtotal'}</p>
-                      <p className="text-sm font-bold text-white">{convert(total).toFixed(2)} {symbol}</p>
+                      <p className="text-sm font-bold text-white">{convert(effectiveTotal).toFixed(2)} {symbol}</p>
                     </div>
                     {appliedCoupon && (
                       <div className="flex justify-between items-center text-emerald-400">

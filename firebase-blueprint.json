@@ -15,6 +15,19 @@
       },
       "required": ["title", "price", "description", "category"]
     },
+    "Package": {
+      "title": "Package",
+      "description": "Represents a bundle of two or more books sold together at a package price.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "price": { "type": "number" },
+        "bookIds": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "price", "bookIds", "createdAt", "updatedAt"]
+    },
     "Order": {
       "title": "Order",
       "description": "Represents a purchase order for books.",
@@ -117,6 +130,8 @@
         "code": { "type": "string" },
         "type": { "type": "string", "enum": ["percentage", "fixed"] },
         "value": { "type": "number" },
+        "audience": { "type": "string", "enum": ["all_users", "first_order", "new_users"] },
+        "usedBy": { "type": "array", "items": { "type": "string" } },
         "expiryDate": { "type": "string", "format": "date-time" },
         "usageLimit": { "type": "number" },
         "usageCount": { "type": "number" },
@@ -171,6 +186,10 @@
     "/books/{bookId}": {
       "schema": "Book",
       "description": "Collection of books."
+    },
+    "/packages/{packageId}": {
+      "schema": "Package",
+      "description": "Collection of book bundle packages."
     },
     "/orders/{orderId}": {
       "schema": "Order",

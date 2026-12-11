@@ -1,10 +1,12 @@
 import { motion } from "motion/react";
-import { X, Check, Trash2, Clock, Mail, User, Info, Book as BookIcon, Package, Save, ExternalLink, MessageSquare, Star, Ticket, Plus, Search, Pencil, ShieldCheck, Ban, ShieldAlert, Sparkles, Crown, Smartphone, Code2, Bell, AlertTriangle, RotateCcw, LifeBuoy } from "lucide-react";
-import { Order, Language, Book, AppNotification, Review, Coupon, UserProfile } from "../types";
+import { X, Check, Trash2, Clock, Mail, User, Info, Book as BookIcon, Package, Save, ExternalLink, MessageSquare, Star, Ticket, Plus, Search, Pencil, ShieldCheck, Ban, ShieldAlert, Sparkles, Crown, Smartphone, Code2, Bell, AlertTriangle, RotateCcw, LifeBuoy, Layers } from "lucide-react";
+import { Order, Language, Book, BookPackage, AppNotification, Review, Coupon, CouponAudience, UserProfile } from "../types";
+import { getCouponAudienceLabel } from "../utils/couponValidation";
 import { translations } from "../translations";
 import { db, auth, handleFirestoreError, OperationType } from "../lib/firebase";
-import { collection, query, onSnapshot, doc, updateDoc, orderBy, serverTimestamp, getDoc, setDoc, getDocs, deleteDoc, addDoc, deleteField } from "firebase/firestore";
+import { collection, query, onSnapshot, doc, updateDoc, orderBy, serverTimestamp, getDoc, setDoc, getDocs, deleteDoc, addDoc, deleteField, limit } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
+import { AdminPackagesTab } from "./AdminPackagesTab";
 import { useFirebase } from "../context/FirebaseContext";
 import { CATEGORY_AR_MAP, cleanAllProducts, normalizeCategoryKey, translateCategory, translateCategoryToArabic } from "../utils/productCleaner";
 import {
@@ -113,13 +115,15 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   const { sendNotification, user } = useFirebase();
   const [orders, setOrders] = useState<Order[]>([]);
   const [books, setBooks] = useState<Book[]>([]);
+  const [rawPackages, setRawPackages] = useState<Array<{ id: string; name: string; price: number; bookIds: string[]; createdAt?: any }>>([]);
+  const [packages, setPackages] = useState<BookPackage[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [loading, setLoading] = useState(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"pending" | "pending_manual_review" | "approved" | "rejected" | "ai_rejected">("pending");
   const [expandedReceiptOrderId, setExpandedReceiptOrderId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"orders" | "products" | "luxury" | "reviews" | "coupons" | "offers" | "tickets" | "notifications" | "settings" | "admins" | "users" | "code">("orders");
+  const [viewMode, setViewMode] = useState<"orders" | "products" | "packages" | "luxury" | "reviews" | "coupons" | "offers" | "tickets" | "notifications" | "settings" | "admins" | "users" | "code">("orders");
   const [editingBookId, setEditingBookId] = useState<string | null>(null);
   const [offerDays, setOfferDays] = useState(4);
   const [offerOriginalPrice, setOfferOriginalPrice] = useState<number>(0);
@@ -128,6 +132,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   const [reviewToDelete, setReviewToDelete] = useState<string | null>(null);
   const [couponToDelete, setCouponToDelete] = useState<string | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<string | null>(null);
+  const [bookToDelete, setBookToDelete] = useState<string | null>(null);
   const [authorizedAdmins, setAuthorizedAdmins] = useState<any[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [confirmBanTarget, setConfirmBanTarget] = useState<{ uid: string; banType: BanType } | null>(null);
@@ -206,6 +211,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     code: "",
     type: "percentage" as "percentage" | "fixed",
     value: 0,
+    audience: "all_users" as CouponAudience,
     expiryDate: "",
     usageLimit: 0
   });
@@ -216,6 +222,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     code: "",
     type: "percentage" as "percentage" | "fixed",
     value: 0,
+    audience: "all_users" as CouponAudience,
     expiryDate: "",
     usageLimit: 0
   });
@@ -238,6 +245,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   const [currentAdminCode, setCurrentAdminCode] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [editUrl, setEditUrl] = useState("");
+  const [editCoverImage, setEditCoverImage] = useState("");
   const [editPrice, setEditPrice] = useState(0);
   const [editCategory, setEditCategory] = useState<Book['category']>("البرمجة");
   const [editOpenInBrowser, setEditOpenInBrowser] = useState(false);
@@ -542,6 +550,35 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       handleFirestoreError(error, OperationType.LIST, "books");
     });
 
+    // Listen to packages
+    const packagesQuery = query(collection(db, "packages"), limit(100));
+    const unsubscribePackages = onSnapshot(packagesQuery, (snapshot) => {
+      const pkgsData = snapshot.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as {
+            name?: string;
+            price?: number;
+            bookIds?: string[];
+            createdAt?: any;
+          };
+          return {
+            id: docSnap.id,
+            name: String(data.name || ""),
+            price: Number(data.price || 0),
+            bookIds: Array.isArray(data.bookIds) ? data.bookIds : [],
+            createdAt: data.createdAt,
+          };
+        })
+        .sort((a, b) => {
+          const aTime = a.createdAt?.toMillis?.() ?? (Number(a.id.replace("PKG_", "")) || 0);
+          const bTime = b.createdAt?.toMillis?.() ?? (Number(b.id.replace("PKG_", "")) || 0);
+          return bTime - aTime;
+        });
+      setRawPackages(pkgsData);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, "packages");
+    });
+
     // Listen to reviews
     const reviewsRef = collection(db, "reviews");
     const qReviews = query(reviewsRef, orderBy("createdAt", "desc"));
@@ -615,6 +652,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     return () => {
       unsubscribeOrders();
       unsubscribeBooks();
+      unsubscribePackages();
       unsubscribeReviews();
       unsubscribeCoupons();
       unsubscribeSettings();
@@ -622,6 +660,21 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       unsubscribeUsers();
     };
   }, [isOpen]);
+
+  useEffect(() => {
+    const bookMap = new Map(books.map((b) => [b.id, b]));
+    const resolved: BookPackage[] = rawPackages.map((raw) => ({
+      id: raw.id,
+      name: raw.name,
+      price: raw.price,
+      bookIds: raw.bookIds,
+      books: raw.bookIds
+        .map((bid) => bookMap.get(bid))
+        .filter((b): b is Book => Boolean(b)),
+      createdAt: raw.createdAt,
+    }));
+    setPackages(resolved);
+  }, [rawPackages, books]);
 
   const updateSocialField = (field: keyof SocialLinks, value: string) => {
     setSettings((prev) => {
@@ -693,10 +746,142 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     }
   };
 
+  const readImageFileAsDataUrl = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      if (!file.type.startsWith("image/")) {
+        reject(new Error(language === "ar" ? "يرجى اختيار ملف صورة صالح" : "Please select a valid image file"));
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onerror = () => {
+        reject(new Error(language === "ar" ? "تعذر قراءة الصورة من الجهاز" : "Failed to read image file"));
+      };
+      reader.onloadend = () => {
+        const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+        if (!rawDataUrl) {
+          reject(new Error(language === "ar" ? "تعذر قراءة الصورة من الجهاز" : "Failed to read image file"));
+          return;
+        }
+
+        // Keep small images or SVG data URLs untouched; compress larger images to stay safely under Firestore 1MB limit
+        if (rawDataUrl.length <= 260_000 || file.type === "image/svg+xml") {
+          resolve(rawDataUrl);
+          return;
+        }
+
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 900;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(rawDataUrl);
+            return;
+          }
+
+          ctx.drawImage(img, 0, 0, width, height);
+          let compressed = canvas.toDataURL("image/jpeg", 0.82);
+          if (compressed.length > 450_000) {
+            compressed = canvas.toDataURL("image/jpeg", 0.65);
+          }
+          resolve(compressed);
+        };
+        img.onerror = () => resolve(rawDataUrl);
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleNewBookImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await readImageFileAsDataUrl(file);
+      setNewBookForm((prev) => ({ ...prev, coverImage: dataUrl }));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : (language === "ar" ? "فشل رفع الصورة" : "Image upload failed");
+      showToast(msg, "error");
+    }
+  };
+
+  const handleEditBookImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await readImageFileAsDataUrl(file);
+      setEditCoverImage(dataUrl);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : (language === "ar" ? "فشل رفع الصورة" : "Image upload failed");
+      showToast(msg, "error");
+    }
+  };
+
+  const handleDeleteBook = async (bookId: string) => {
+    const prevBooks = books;
+    setProcessingId(bookId);
+    setBooks((prev) => prev.filter((book) => book.id !== bookId));
+    setEditingBookId(null);
+    setBookToDelete(null);
+
+    try {
+      await deleteDoc(doc(db, "books", bookId));
+      showToast(language === "ar" ? "تم حذف الكتاب نهائياً" : "Book deleted permanently", "success");
+    } catch (error) {
+      setBooks(prevBooks);
+      handleFirestoreError(error, OperationType.DELETE, `books/${bookId}`);
+      showToast(language === "ar" ? "فشل حذف الكتاب" : "Failed to delete book", "error");
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   const updateBookData = async (bookId: string) => {
     setProcessingId(bookId);
     try {
       let finalUrl = editUrl.trim();
+      let finalCoverImage = editCoverImage.trim();
+
+      if (!finalCoverImage) {
+        showToast(language === 'ar' ? 'يرجى إدخال رابط صورة الغلاف أو رفع صورة' : 'Please enter a cover image URL or upload an image', 'error');
+        setProcessingId(null);
+        return;
+      }
+
+      if (
+        !finalCoverImage.startsWith('http://') &&
+        !finalCoverImage.startsWith('https://') &&
+        !finalCoverImage.startsWith('/') &&
+        !finalCoverImage.startsWith('data:image/')
+      ) {
+        finalCoverImage = 'https://' + finalCoverImage;
+      }
+
+      if (finalCoverImage.startsWith('http://') || finalCoverImage.startsWith('https://')) {
+        try {
+          new URL(finalCoverImage);
+        } catch (_) {
+          showToast(language === 'ar' ? 'يرجى إدخال رابط صورة غلاف صالح' : 'Please enter a valid cover image URL', 'error');
+          setProcessingId(null);
+          return;
+        }
+      }
       
       // Auto-add protocol if missing
       if (finalUrl && !finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
@@ -755,6 +940,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
       const bookRef = doc(db, "books", bookId);
       await updateDoc(bookRef, { 
+        coverImage: finalCoverImage,
         price: Number(editPrice),
         category: editCategory,
         fileUrl: finalUrl,
@@ -765,6 +951,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       });
       showToast(language === 'ar' ? 'تم تحديث البيانات بنجاح' : 'Data updated successfully', 'success');
       setEditingBookId(null);
+      setBookToDelete(null);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, "books");
       showToast(language === 'ar' ? 'فشل التحديث' : 'Update failed', 'error');
@@ -1097,13 +1284,15 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       await addDoc(couponsRef, {
         ...newCoupon,
         code: newCoupon.code.toUpperCase().trim(),
+        audience: newCoupon.audience || "all_users",
+        usedBy: [],
         usageCount: 0,
         active: true,
         createdAt: new Date().toISOString()
       });
       showToast(language === 'ar' ? 'تم إنشاء الكوبون بنجاح' : 'Coupon created successfully', 'success');
       setIsAddingCoupon(false);
-      setNewCoupon({ code: "", type: "percentage", value: 0, expiryDate: "", usageLimit: 0 });
+      setNewCoupon({ code: "", type: "percentage", value: 0, audience: "all_users", expiryDate: "", usageLimit: 0 });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, "coupons");
       showToast(language === 'ar' ? 'فشل إنشاء الكوبون' : 'Failed to create coupon', 'error');
@@ -1165,6 +1354,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       code: coupon.code,
       type: coupon.type,
       value: coupon.value,
+      audience: coupon.audience || "all_users",
       expiryDate: !coupon.expiryDate || expired ? defaultFutureDate : coupon.expiryDate,
       usageLimit: coupon.usageLimit
     });
@@ -1195,6 +1385,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         code: editCoupon.code.toUpperCase().trim(),
         type: editCoupon.type,
         value: discountNum,
+        audience: editCoupon.audience || "all_users",
         expiryDate: editCoupon.expiryDate,
         usageLimit: Number(editCoupon.usageLimit) || 0,
         active: true,
@@ -1208,6 +1399,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                 code: editCoupon.code.toUpperCase().trim(),
                 type: editCoupon.type,
                 value: discountNum,
+                audience: editCoupon.audience || "all_users",
                 expiryDate: editCoupon.expiryDate,
                 usageLimit: Number(editCoupon.usageLimit) || 0,
                 active: true
@@ -1457,6 +1649,13 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                  {language === 'ar' ? 'المنتجات و كتبي' : 'Products'}
                </button>
                <button 
+                 onClick={() => setViewMode('packages')}
+                 className={`text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all whitespace-nowrap ${viewMode === 'packages' ? 'text-emerald-400' : 'text-white/30 hover:text-white'}`}
+               >
+                 <Layers size={13} />
+                 {language === 'ar' ? 'البكجات' : 'Packages'}
+               </button>
+               <button 
                  onClick={() => setViewMode('luxury')}
                  className={`text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all whitespace-nowrap ${viewMode === 'luxury' ? 'text-amber-400' : 'text-white/30 hover:text-white'}`}
                >
@@ -1570,6 +1769,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           {[
             { id: 'orders', label: language === 'ar' ? 'الطلبات' : 'Orders', icon: Package },
             { id: 'products', label: language === 'ar' ? 'المنتجات' : 'Products', icon: BookIcon },
+            { id: 'packages', label: language === 'ar' ? 'البكجات' : 'Packages', icon: Layers },
             { id: 'luxury', label: language === 'ar' ? 'الكتب الفاخرة' : 'Luxury', icon: Crown },
             { id: 'tickets', label: language === 'ar' ? 'التذاكر' : 'Tickets', icon: LifeBuoy },
             { id: 'notifications', label: language === 'ar' ? 'الإشعارات' : 'Notifications', icon: Bell },
@@ -2253,17 +2453,27 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
                     <div className="space-y-2">
                       <label className="text-[10px] font-black text-white/40 uppercase tracking-widest">
-                        {language === 'ar' ? 'صورة الغلاف (رابط الصورة) *' : 'Cover Image URL *'}
+                        {language === 'ar' ? 'صورة الغلاف (رابط الصورة أو رفع من الجهاز) *' : 'Cover Image (URL or Upload) *'}
                       </label>
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
+                          dir="ltr"
                           required
                           value={newBookForm.coverImage}
                           onChange={(e) => setNewBookForm((prev) => ({ ...prev, coverImage: e.target.value }))}
                           placeholder="https://..."
-                          className="w-full bg-slate-950 border border-white/10 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-500/50"
+                          className="flex-1 min-w-0 bg-slate-950 border border-white/10 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-500/50"
                         />
+                        <label className="cursor-pointer bg-slate-700 hover:bg-slate-600 text-white px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center shrink-0 transition">
+                          <span>{language === 'ar' ? 'رفع صورة' : 'Upload'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleNewBookImageUpload}
+                            className="hidden"
+                          />
+                        </label>
                         {newBookForm.coverImage.trim() && (
                           <img
                             key={newBookForm.coverImage.trim()}
@@ -2389,7 +2599,11 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                 {filteredBooksForAdmin.map((book) => (
                   <div key={book.id} className={`bg-white/5 border border-white/10 ${sizeClass(RESPONSIVE_SIZES.adminPanel.cardMobile, RESPONSIVE_SIZES.adminPanel.cardDesktop)} hover:bg-white/10 transition-all`}>
                     <div className="flex flex-col md:flex-row gap-3 md:gap-4">
-                      <img src={book.coverImage} className="w-20 h-28 object-cover rounded-xl shadow-lg shrink-0" alt="" />
+                      <img
+                        src={editingBookId === book.id ? (editCoverImage || book.coverImage) : book.coverImage}
+                        className="w-20 h-28 object-cover rounded-xl shadow-lg shrink-0 bg-slate-900"
+                        alt=""
+                      />
                       <div className="flex-grow space-y-4">
                         <div className="flex justify-between items-start">
                           <div>
@@ -2400,7 +2614,9 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                             <button 
                               onClick={() => {
                                 setEditingBookId(book.id);
+                                setBookToDelete(null);
                                 setEditUrl(book.fileUrl || "");
+                                setEditCoverImage(book.coverImage || "");
                                 setEditPrice(book.price);
                                 setEditCategory(translateCategoryToArabic(book.category));
                                 setEditOpenInBrowser(book.openInBrowser || false);
@@ -2450,6 +2666,30 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                </select>
                              </div>
                              <div className="space-y-2 sm:col-span-2 lg:col-span-3">
+                               <label className="text-[10px] font-black text-white/40 uppercase tracking-widest">
+                                 {language === 'ar' ? 'صورة الغلاف (رابط الصورة أو رفع من الجهاز)' : 'Cover Image (URL or Upload)'}
+                               </label>
+                               <div className="flex items-center gap-2">
+                                 <input
+                                   type="text"
+                                   dir="ltr"
+                                   placeholder="https://..."
+                                   value={editCoverImage}
+                                   onChange={(e) => setEditCoverImage(e.target.value)}
+                                   className="flex-1 min-w-0 bg-slate-950 border border-white/10 rounded-xl px-4 py-2.5 text-white text-xs focus:outline-none focus:border-emerald-500"
+                                 />
+                                 <label className="cursor-pointer bg-slate-700 hover:bg-slate-600 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center shrink-0 transition">
+                                   <span>{language === 'ar' ? 'رفع صورة' : 'Upload'}</span>
+                                   <input
+                                     type="file"
+                                     accept="image/*"
+                                     onChange={handleEditBookImageUpload}
+                                     className="hidden"
+                                   />
+                                 </label>
+                               </div>
+                             </div>
+                             <div className="space-y-2 sm:col-span-2 lg:col-span-3">
                                <div className="flex items-center justify-between gap-2">
                                  <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'وصف الكتاب' : 'Book Description'}</label>
                                  <span className={`text-[10px] font-bold tabular-nums ${editDescription.length > 1900 ? 'text-amber-400' : 'text-white/30'}`}>
@@ -2486,21 +2726,58 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                    <span className="text-[10px] font-bold text-white/40 group-hover:text-white transition-colors uppercase">{language === 'ar' ? 'تحميل غير محدود' : 'Unlimited Access'}</span>
                                  </label>
                                </div>
-                               <div className="flex gap-2">
+                               <div className="flex flex-wrap items-center gap-2.5 pt-2">
                                  <button 
+                                   type="button"
                                    onClick={() => updateBookData(book.id)}
                                    disabled={processingId === book.id}
-                                   className="flex-1 bg-emerald-500 text-slate-950 py-2 rounded-lg text-[10px] font-black uppercase hover:bg-white transition-all flex items-center justify-center gap-2"
+                                   className="flex-1 min-w-[120px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 py-2.5 px-4 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                                  >
-                                   {processingId === book.id ? <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1 }} className="w-3 h-3 border-2 border-slate-950/20 border-t-slate-950 rounded-full" /> : <Save size={12} />}
-                                   {language === 'ar' ? 'حفظ' : 'Save'}
+                                   {processingId === book.id ? <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1 }} className="w-3.5 h-3.5 border-2 border-slate-950/20 border-t-slate-950 rounded-full" /> : <Save size={14} />}
+                                   <span>{language === 'ar' ? 'حفظ' : 'Save'}</span>
                                  </button>
                                  <button 
-                                   onClick={() => setEditingBookId(null)}
-                                   className="px-4 py-2 bg-white/5 text-white/40 rounded-lg text-[10px] font-black uppercase hover:bg-white/10 transition-all"
+                                   type="button"
+                                   onClick={() => {
+                                     setEditingBookId(null);
+                                     setBookToDelete(null);
+                                   }}
+                                   disabled={processingId === book.id}
+                                   className="bg-slate-700 hover:bg-slate-600 text-white py-2.5 px-5 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
                                  >
                                    {language === 'ar' ? 'إلغاء' : 'Cancel'}
                                  </button>
+                                 {bookToDelete === book.id ? (
+                                   <div className="flex items-center gap-2">
+                                     <button
+                                       type="button"
+                                       onClick={() => handleDeleteBook(book.id)}
+                                       disabled={processingId === book.id}
+                                       className="bg-red-600 hover:bg-red-500 text-white py-2.5 px-4 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                                     >
+                                       <Trash2 size={14} />
+                                       <span>{language === 'ar' ? 'تأكيد الحذف؟' : 'Confirm Delete?'}</span>
+                                     </button>
+                                     <button
+                                       type="button"
+                                       onClick={() => setBookToDelete(null)}
+                                       disabled={processingId === book.id}
+                                       className="bg-white/5 hover:bg-white/10 text-white/70 py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                                     >
+                                       {language === 'ar' ? 'تراجع' : 'Back'}
+                                     </button>
+                                   </div>
+                                 ) : (
+                                   <button
+                                     type="button"
+                                     onClick={() => setBookToDelete(book.id)}
+                                     disabled={processingId === book.id}
+                                     className="bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-600/40 py-2.5 px-4 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                                   >
+                                     <Trash2 size={14} />
+                                     <span>{language === 'ar' ? 'حذف' : 'Delete'}</span>
+                                   </button>
+                                 )}
                                </div>
                              </div>
                           </div>
@@ -2531,6 +2808,14 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                 ))}
               </div>
             </div>
+          ) : viewMode === 'packages' ? (
+            <AdminPackagesTab
+              books={books}
+              packages={packages}
+              setPackages={setPackages}
+              language={language}
+              showToast={showToast}
+            />
           ) : viewMode === 'luxury' ? (
             <div className="space-y-6">
               <div className="p-6 rounded-[2rem] bg-white/5 border border-amber-500/20 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -2970,6 +3255,18 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                          />
                       </div>
                       <div className="space-y-2">
+                         <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'نوع الكوبون *' : 'Coupon Audience *'}</label>
+                         <select 
+                           value={newCoupon.audience}
+                           onChange={(e) => setNewCoupon({...newCoupon, audience: e.target.value as CouponAudience})}
+                           className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
+                         >
+                            <option value="all_users">{language === 'ar' ? 'لكل العملاء (الجميع)' : 'All Customers'}</option>
+                            <option value="first_order">{language === 'ar' ? 'لأول طلب فقط (لمن لم يطلب من قبل)' : 'First Order Only'}</option>
+                            <option value="new_users">{language === 'ar' ? 'للجدد في التطبيق فقط (حسابات جديدة)' : 'New App Users Only'}</option>
+                         </select>
+                      </div>
+                      <div className="space-y-2">
                          <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'حد الاستخدام' : 'Usage Limit'}</label>
                          <input 
                            type="number"
@@ -2979,7 +3276,16 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                            className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
                          />
                       </div>
-                      <div className="flex items-end gap-3">
+                      <div className="sm:col-span-2 lg:col-span-3">
+                        <p className="text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3">
+                          {language === 'ar' ? (
+                            <>ملاحظة: جميع الكوبونات مقتصرة تلقائياً على <strong>استخدام واحد فقط</strong> لكل مستخدم.</>
+                          ) : (
+                            <>Note: All coupons are automatically restricted to <strong>one-time use</strong> per customer.</>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex items-end gap-3 sm:col-span-2 lg:col-span-3">
                          <button 
                            onClick={createCoupon}
                            disabled={processingId === 'new-coupon'}
@@ -3030,9 +3336,17 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                       )}
                                     </div>
                                 </div>
-                                <p className="text-[10px] text-white/40 mt-1 uppercase tracking-wider font-bold">
-                                    {coupon.type === 'percentage' ? `${coupon.value}% Discount` : `${coupon.value} Fixed Discount`}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-2 mt-1">
+                                  <p className="text-[10px] text-white/40 uppercase tracking-wider font-bold">
+                                      {coupon.type === 'percentage' ? `${coupon.value}% Discount` : `${coupon.value} Fixed Discount`}
+                                  </p>
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/20">
+                                    {getCouponAudienceLabel(coupon.audience, language)}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white/5 text-white/50 border border-white/10">
+                                    {language === 'ar' ? 'استخدام واحد لكل مستخدم' : '1x / user'}
+                                  </span>
+                                </div>
                               </div>
                           </div>
 
@@ -3040,7 +3354,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                               <div className="text-center sm:text-start">
                                 <p className="text-[8px] text-white/20 uppercase font-black tracking-widest mb-1">{language === 'ar' ? 'الاستخدام' : 'Usage'}</p>
                                 <p className="text-xs font-bold text-white/60">
-                                    {coupon.usageCount} / {coupon.usageLimit || '∞'}
+                                    {Math.max(coupon.usageCount || 0, coupon.usedBy?.length || 0)} / {coupon.usageLimit || '∞'}
                                 </p>
                               </div>
                               <div className="text-center sm:text-start">
@@ -3057,6 +3371,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                     code: coupon.code,
                                     type: coupon.type,
                                     value: coupon.value,
+                                    audience: coupon.audience || "all_users",
                                     expiryDate: coupon.expiryDate,
                                     usageLimit: coupon.usageLimit
                                   });
@@ -3161,6 +3476,18 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                  onChange={(e) => setEditCoupon({...editCoupon, expiryDate: e.target.value})}
                                  className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
                                />
+                            </div>
+                            <div className="space-y-2">
+                               <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'نوع الكوبون *' : 'Coupon Audience *'}</label>
+                               <select 
+                                 value={editCoupon.audience}
+                                 onChange={(e) => setEditCoupon({...editCoupon, audience: e.target.value as CouponAudience})}
+                                 className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
+                               >
+                                  <option value="all_users">{language === 'ar' ? 'لكل العملاء (الجميع)' : 'All Customers'}</option>
+                                  <option value="first_order">{language === 'ar' ? 'لأول طلب فقط (لمن لم يطلب من قبل)' : 'First Order Only'}</option>
+                                  <option value="new_users">{language === 'ar' ? 'للجدد في التطبيق فقط (حسابات جديدة)' : 'New App Users Only'}</option>
+                               </select>
                             </div>
                             <div className="space-y-2">
                                <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'حد الاستخدام' : 'Usage Limit'}</label>
