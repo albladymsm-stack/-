@@ -568,6 +568,32 @@ async function startServer() {
     next();
   });
 
+  const resolvePublicSiteBaseUrl = (req: Request): string => {
+    const rawHost = String(req.get("x-forwarded-host") || req.get("host") || "").trim().toLowerCase();
+    if (
+      rawHost === "kotob-albarmaja-mahdi-58ff.vercel.app" ||
+      rawHost === "kotob-alarmaja-mahdi-58ff.vercel.app"
+    ) {
+      return `https://${rawHost}`;
+    }
+    return "https://kotob-albarmaja-mahdi-58ff.vercel.app";
+  };
+
+  app.get("/robots.txt", (req, res) => {
+    const baseUrl = resolvePublicSiteBaseUrl(req);
+    res.type("text/plain; charset=utf-8").send(
+      `User-agent: *\nAllow: /\n\nSitemap: ${baseUrl}/sitemap.xml\n`
+    );
+  });
+
+  app.get("/sitemap.xml", (req, res) => {
+    const baseUrl = resolvePublicSiteBaseUrl(req);
+    const lastMod = new Date().toISOString().split("T")[0];
+    res.type("application/xml; charset=utf-8").send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>${baseUrl}/</loc>\n    <lastmod>${lastMod}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>\n</urlset>\n`
+    );
+  });
+
   // 2. Rate limiting for API endpoints against brute-force and flooding
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
