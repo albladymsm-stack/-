@@ -563,7 +563,7 @@ async function startServer() {
 
   app.use((req, res, next) => {
     if (!req.path.startsWith("/api/")) {
-      res.setHeader("X-Robots-Tag", "index, follow");
+      res.setHeader("X-Robots-Tag", "all");
     }
     next();
   });
