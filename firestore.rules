@@ -368,6 +368,7 @@ service cloud.firestore {
                (!('instagram' in data) || (data.instagram is string && data.instagram.size() <= 500)) &&
                (!('tiktok' in data) || (data.tiktok is string && data.tiktok.size() <= 500)) &&
                (!('telegram' in data) || (data.telegram is string && data.telegram.size() <= 500)) &&
+               (!('youtube' in data) || (data.youtube is string && data.youtube.size() <= 500)) &&
                (!('subscriptionLink' in data) || (data.subscriptionLink is string && data.subscriptionLink.size() <= 1000)) &&
                (!('adminCode' in data) || (data.adminCode is string && data.adminCode.size() <= 100)) &&
                (!('updatedAt' in data) || (data.updatedAt == request.time || data.updatedAt == null));

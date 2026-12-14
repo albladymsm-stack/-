@@ -149,6 +149,7 @@ export default function App() {
       instagram: storedSocial.instagram,
       tiktok: storedSocial.tiktok,
       telegram: storedSocial.telegram,
+      youtube: storedSocial.youtube,
       adminCode: "",
       siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
@@ -288,6 +289,12 @@ export default function App() {
           instagram: data.instagram || storedSocial.instagram || DEFAULT_SOCIAL_LINKS.instagram,
           tiktok: data.tiktok || storedSocial.tiktok || DEFAULT_SOCIAL_LINKS.tiktok,
           telegram: data.telegram || storedSocial.telegram || DEFAULT_SOCIAL_LINKS.telegram,
+          youtube:
+            typeof data.youtube === "string"
+              ? data.youtube
+              : typeof storedSocial.youtube === "string"
+                ? storedSocial.youtube
+                : DEFAULT_SOCIAL_LINKS.youtube,
         });
         saveStoredSocialLinks(resolvedSocial, false);
         setSiteSettings({
@@ -297,6 +304,7 @@ export default function App() {
           instagram: resolvedSocial.instagram,
           tiktok: resolvedSocial.tiktok,
           telegram: resolvedSocial.telegram,
+          youtube: resolvedSocial.youtube,
           adminCode: data.adminCode || "",
           siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",

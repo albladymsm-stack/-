@@ -151,6 +151,7 @@
         "instagram": { "type": "string" },
         "tiktok": { "type": "string" },
         "telegram": { "type": "string" },
+        "youtube": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
     },

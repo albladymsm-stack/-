@@ -235,6 +235,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       instagram: storedSocial.instagram,
       tiktok: storedSocial.tiktok,
       telegram: storedSocial.telegram,
+      youtube: storedSocial.youtube,
       adminCode: "",
       siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
@@ -610,6 +611,12 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           instagram: data.instagram || storedSocial.instagram || DEFAULT_SOCIAL_LINKS.instagram,
           tiktok: data.tiktok || storedSocial.tiktok || DEFAULT_SOCIAL_LINKS.tiktok,
           telegram: data.telegram || storedSocial.telegram || DEFAULT_SOCIAL_LINKS.telegram,
+          youtube:
+            typeof data.youtube === "string"
+              ? data.youtube
+              : typeof storedSocial.youtube === "string"
+                ? storedSocial.youtube
+                : DEFAULT_SOCIAL_LINKS.youtube,
         });
         saveStoredSocialLinks(resolvedSocial, true);
         setSettings({
@@ -619,6 +626,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           instagram: resolvedSocial.instagram,
           tiktok: resolvedSocial.tiktok,
           telegram: resolvedSocial.telegram,
+          youtube: resolvedSocial.youtube,
           adminCode: data.adminCode || "",
           siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
@@ -685,6 +693,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           instagram: next.instagram,
           tiktok: next.tiktok,
           telegram: next.telegram,
+          youtube: next.youtube,
         },
         true
       );
@@ -700,6 +709,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         instagram: settings.instagram,
         tiktok: settings.tiktok,
         telegram: settings.telegram,
+        youtube: settings.youtube,
       },
       true
     );
@@ -3697,6 +3707,38 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                        placeholder="https://t.me/YourBotUsername"
                        className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:border-emerald-500/50 outline-none"
                      />
+                   </div>
+
+                   <div className="space-y-2 pt-2 border-t border-white/10" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+                     <label
+                       htmlFor="youtube-url"
+                       className="flex items-center gap-2 text-sm font-bold text-slate-200"
+                     >
+                       <span className="inline-block h-2.5 w-2.5 rounded-full bg-red-500" />
+                       <span>
+                         {language === 'ar'
+                           ? 'رابط قناة اليوتيوب (YouTube)'
+                           : 'YouTube Channel URL'}
+                       </span>
+                     </label>
+
+                     <input
+                       id="youtube-url"
+                       type="url"
+                       dir="ltr"
+                       placeholder="https://youtube.com/channel/..."
+                       value={
+                         settings.youtube ??
+                         "https://youtube.com/channel/UCuiMQ6fa5e1DaFLCZK6lBxw?si=fJ3p1tidCw5HeRE4"
+                       }
+                       onChange={(e) => updateSocialField("youtube", e.target.value)}
+                       className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-left text-sm text-white placeholder-slate-500 focus:border-red-500 focus:outline-none"
+                     />
+                     <p className="text-xs text-slate-400">
+                       {language === 'ar'
+                         ? 'اترك الحقل فارغاً لإخفاء أيقونة اليوتيوب من المتجر، أو عدّل الرابط واضغط حفظ.'
+                         : 'Leave empty to hide the YouTube icon from the store, or edit the link and press Save.'}
+                     </p>
                    </div>
                  </div>
               </div>
