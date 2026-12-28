@@ -148,7 +148,6 @@ export default function App() {
   });
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
   const wasFirestoreAdminRef = useRef(false);
-  const wasFirestoreAdminRef = useRef(false);
   const [localSiteBanned, setLocalSiteBanned] = useState<boolean>(() => {
     try {
       return localStorage.getItem("siteBanned") === "true";
@@ -622,19 +621,17 @@ export default function App() {
                   : 'Account Suspended'}
             </h1>
             <p className="text-sm text-white/60 leading-relaxed">
-              {searchAdminState?.banReason && !isBanned
-                ? searchAdminState.banReason
-                : isDeviceReason
+              {isDeviceReason
+                ? language === 'ar'
+                  ? 'تم حظر هذا الجوال/الجهاز من دخول الموقع ولا يمكنك تصفح أو استخدام خدمات المتجر في الوقت الحالي.'
+                  : 'This device has been banned from accessing the store by the administration.'
+                : isEmailReason
                   ? language === 'ar'
-                    ? 'تم حظر هذا الجوال/الجهاز من دخول الموقع ولا يمكنك تصفح أو استخدام خدمات المتجر في الوقت الحالي.'
-                    : 'This device has been banned from accessing the store by the administration.'
-                  : isEmailReason
-                    ? language === 'ar'
-                      ? 'تم حظر هذا البريد الإلكتروني من قِبل الإدارة ولا يمكنك الدخول أو استخدام خدمات المتجر في الوقت الحالي.'
-                      : 'This email address has been banned by the administration and can no longer access the store.'
-                    : language === 'ar'
-                      ? 'تم حظر حسابك من قِبل الإدارة ولا يمكنك الدخول أو استخدام خدمات المتجر في الوقت الحالي.'
-                      : 'Your account has been banned by the administration and you can no longer access the store.'}
+                    ? 'تم حظر هذا البريد الإلكتروني من قِبل الإدارة ولا يمكنك الدخول أو استخدام خدمات المتجر في الوقت الحالي.'
+                    : 'This email address has been banned by the administration and can no longer access the store.'
+                  : language === 'ar'
+                    ? 'تم حظر حسابك من قِبل الإدارة ولا يمكنك الدخول أو استخدام خدمات المتجر في الوقت الحالي.'
+                    : 'Your account has been banned by the administration and you can no longer access the store.'}
             </p>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-2xl p-4 text-xs text-white/50 space-y-1">
