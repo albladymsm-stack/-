@@ -38,6 +38,7 @@ import {
   isFounderEmail,
   isManagerEmail,
   isPermanentAdminEmail,
+  canGrantAdditionalAdmin,
 } from "../utils/roleAndBanGuard";
 import {
   BanType,
@@ -1545,18 +1546,14 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   };
 
   const grantAdmin = async (targetUser: UserProfile) => {
-    if (!isFounderEmail(user?.email)) {
-      showToast(language === "ar" ? "المؤسس فقط يستطيع منح صلاحية الأدمن." : "Only the Founder can grant admin access.", "error");
-      return;
-    }
-    if (!targetUser.uid || targetUser.uid.startsWith("__") || isPermanentAdminEmail(targetUser.email)) {
-      showToast(language === "ar" ? "لا يمكن تغيير صلاحية هذا الحساب." : "This account cannot be changed.", "error");
-      return;
-    }
     const alreadyGranted = authorizedAdmins.some((admin) =>
       admin.id === targetUser.uid ||
       String(admin.email || "").trim().toLowerCase() === String(targetUser.email || "").trim().toLowerCase()
     );
+    if (!canGrantAdditionalAdmin(user?.email, targetUser.email, targetUser.uid, alreadyGranted)) {
+      showToast(language === "ar" ? "المؤسس فقط يستطيع منح صلاحية لمستخدم عادي." : "Only the Founder can grant access to an ordinary user.", "error");
+      return;
+    }
     if (alreadyGranted) {
       showToast(language === "ar" ? "هذا المستخدم لديه صلاحية أدمن بالفعل." : "This user is already an admin.", "info");
       return;
@@ -4003,10 +4000,12 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                </div>
 
                                <div className="flex flex-col items-end justify-center lg:w-auto shrink-0 gap-1.5">
-                                  {isFounderEmail(user?.email) &&
-                                    !isPendingAccount &&
-                                    !isPermanentAdminEmail(targetUser.email) &&
-                                    !authorizedAdmins.some((admin) => admin.id === targetUser.uid) && (
+                                  {canGrantAdditionalAdmin(
+                                    user?.email,
+                                    targetUser.email,
+                                    isPendingAccount ? undefined : targetUser.uid,
+                                    authorizedAdmins.some((admin) => admin.id === targetUser.uid)
+                                  ) && (
                                       <button
                                         onClick={() => void grantAdmin(targetUser)}
                                         disabled={processingId === targetUser.uid}
