@@ -308,8 +308,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           await setDoc(deviceRef, {
             deviceId: targetUser.deviceId,
             userId: targetUser.uid,
-            userEmail: String(targetUser.email || "").toLowerCase(),
-            bannedBy: String(user?.email || "").toLowerCase(),
             banned: true,
             bannedAt: new Date().toISOString(),
           });
@@ -498,6 +496,24 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       setActivatingOfferId(null);
     }
   };
+
+  useEffect(() => {
+    if (!isOpen || !isAuthorizedAdmin) return;
+    const migrateLegacyDeviceBanRecords = async () => {
+      const snapshot = await getDocs(collection(db, "banned_devices"));
+      await Promise.all(snapshot.docs.map((deviceDoc) => {
+        const data = deviceDoc.data();
+        if (!("userEmail" in data) && !("bannedBy" in data)) return Promise.resolve();
+        return updateDoc(doc(db, "banned_devices", deviceDoc.id), {
+          userEmail: deleteField(),
+          bannedBy: deleteField(),
+        });
+      }));
+    };
+    void migrateLegacyDeviceBanRecords().catch((error) => {
+      console.error("Legacy device-ban metadata migration failed:", error);
+    });
+  }, [isOpen, isAuthorizedAdmin]);
 
   useEffect(() => {
     if (!isOpen) return;
