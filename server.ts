@@ -79,13 +79,24 @@ async function verifyAdminBearerToken(req: Request, res: Response, next: NextFun
     // The primary manager remains an administrator unless the founder has
     // explicitly banned the manager account or its registered device/email.
     if (normalizedEmail === "bjh788822@gmail.com") {
-      const adminDb = getFirebaseAdminDb();
-      if (!adminDb) {
+      const projectId = firebaseConfig.projectId;
+      const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+      const userUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(decoded.uid)}`;
+      const userResponse = await fetch(userUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!userResponse.ok) {
         return res.status(503).json({ error: "تعذر التحقق من حالة صلاحية المدير" });
       }
-      const managerDoc = await adminDb.collection("users").doc(decoded.uid).get();
-      const managerData = managerDoc.data() || {};
-      if (managerData.isBanned === true || managerData.emailBanned === true || managerData.deviceBanned === true) {
+      const userDocument = await userResponse.json() as {
+        fields?: Record<string, { booleanValue?: boolean }>;
+      };
+      const userFields = userDocument.fields || {};
+      if (
+        userFields.isBanned?.booleanValue === true ||
+        userFields.emailBanned?.booleanValue === true ||
+        userFields.deviceBanned?.booleanValue === true
+      ) {
         return res.status(403).json({ error: "تم تعليق صلاحية المدير من قبل المؤسس" });
       }
     }
@@ -207,17 +218,45 @@ async function fetchServerPackagePriceSar(packageId: string): Promise<number | n
   }
 }
 
-async function hasUserPreviousOrders(userId: string): Promise<boolean> {
+async function hasUserPreviousOrders(
+  projectId: string,
+  databaseId: string,
+  userId: string,
+  bearerToken: string
+): Promise<boolean> {
   if (!userId) return true;
   try {
-    const adminDb = getFirebaseAdminDb();
-    if (!adminDb) return true;
-    const snapshot = await adminDb.collection("orders").where("userId", "==", userId).limit(10).get();
-    return snapshot.docs.some((doc) =>
-      ["approved", "pending", "pending_manual_review"].includes(String(doc.data().status || ""))
+    const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
+    const resp = await fetch(queryUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${bearerToken}`,
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "orders" }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "userId" },
+              op: "EQUAL",
+              value: { stringValue: userId },
+            },
+          },
+          limit: 10,
+        },
+      }),
+    });
+    if (!resp.ok) return true;
+    const rows = await resp.json() as Array<{
+      document?: { fields?: Record<string, { stringValue?: string }> };
+    }>;
+    return rows.some((row) =>
+      ["approved", "pending", "pending_manual_review"].includes(row.document?.fields?.status?.stringValue || "")
     );
   } catch {
-    // Fail closed for first-order coupons if the authoritative lookup fails.
     return true;
   }
 }
@@ -225,6 +264,7 @@ async function hasUserPreviousOrders(userId: string): Promise<boolean> {
 async function fetchValidCouponDiscount(
   couponCode: string,
   subtotalInCurrency: number,
+  bearerToken: string,
   userId?: string
 ): Promise<number> {
   const normalized = couponCode.trim().toUpperCase();
@@ -256,7 +296,7 @@ async function fetchValidCouponDiscount(
 
     const audience = typeof fields.audience === "string" ? fields.audience : "all_users";
     if ((audience === "first_order" || audience === "new_users") && userId) {
-      if (await hasUserPreviousOrders(userId)) return 0;
+      if (await hasUserPreviousOrders(firebaseConfig.projectId, firebaseConfig.firestoreDatabaseId || "(default)", userId, bearerToken)) return 0;
     }
 
     const couponValue = typeof fields.value === "number" ? fields.value : 0;
@@ -689,7 +729,7 @@ async function startServer() {
           (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
         const subtotalInCurrency = packagePriceSar * currencyRate;
         const discount = couponCode
-          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.verifiedUser?.uid)
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken || "", req.verifiedUser?.uid)
           : 0;
         authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
       } else if (bookIds && bookIds.length > 0) {
