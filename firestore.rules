@@ -227,27 +227,21 @@ service cloud.firestore {
 
     // -- Admin Registration Secrets --
     match /admin_registration/{code} {
-      allow get: if isSignedIn(); // Allow get if they know the code
-      allow list: if isAdmin();
-      allow write: if isAdmin();
+      allow read, write: if false;
     }
 
     // -- Admin Lookups --
     match /admins/{userId} {
-      allow read, get, list: if isSignedIn();
-      allow create: if isEmailAdmin() || (
-        isOwner(userId) && 
-        isNotBanned() &&
-        (
-          incoming().registrationCode != null && (
-            incoming().registrationCode == 'ADMIN2026' ||
-            exists(/databases/$(database)/documents/admin_registration/$(incoming().registrationCode)) ||
-            incoming().registrationCode == get(/databases/$(database)/documents/settings/site).data.adminCode
-          )
-        )
-      );
-      allow delete: if (isFounder() && userId != request.auth.uid && (!exists(/databases/$(database)/documents/users/$(userId)) || !(get(/databases/$(database)/documents/users/$(userId)).data.email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']))) || (isOwner(userId) && !isFounder() && !isManager());
-      allow update: if (isEmailAdmin() && (isFounder() || isOwner(userId))) || (isOwner(userId) && isNotBanned() && incoming().registrationCode == 'ADMIN2026');
+      allow read: if isEmailAdmin();
+      // Only the verified founder can grant or revoke additional administrator access.
+      // The founder and primary manager are protected by the email allowlist above.
+      allow create: if isFounder() && userId != request.auth.uid &&
+        incoming().keys().hasOnly(['email', 'role', 'createdAt']) &&
+        incoming().email is string && incoming().email.size() <= 200 &&
+        incoming().role == 'admin';
+      allow update, delete: if isFounder() && userId != request.auth.uid &&
+        (!exists(/databases/$(database)/documents/users/$(userId)) ||
+          !(get(/databases/$(database)/documents/users/$(userId)).data.email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']));
     }
 
     // -- Collection: Notifications --
@@ -358,7 +352,7 @@ service cloud.firestore {
 
     // -- Collection: Settings --
     match /settings/{settingId} {
-      allow read: if (settingId == 'site') || isAdmin();
+      allow read: if isAdmin() || (settingId == 'site' && !('adminCode' in resource.data));
       allow write: if isAdmin() && isValidSetting(incoming());
       
       function isValidSetting(data) {
@@ -370,14 +364,14 @@ service cloud.firestore {
                (!('telegram' in data) || (data.telegram is string && data.telegram.size() <= 500)) &&
                (!('youtube' in data) || (data.youtube is string && data.youtube.size() <= 500)) &&
                (!('subscriptionLink' in data) || (data.subscriptionLink is string && data.subscriptionLink.size() <= 1000)) &&
-               (!('adminCode' in data) || (data.adminCode is string && data.adminCode.size() <= 100)) &&
                (!('updatedAt' in data) || (data.updatedAt == request.time || data.updatedAt == null));
       }
     }
 
     // -- Collection: Coupons --
     match /coupons/{couponId} {
-      allow get, list: if isSignedIn();
+      allow get: if isAdmin() || isSignedIn();
+      allow list: if isAdmin();
       allow create: if isAdmin() && isValidCoupon(incoming());
       allow update: if isSignedIn() && (
         isAdmin() || (
