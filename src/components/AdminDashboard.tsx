@@ -169,7 +169,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       window.removeEventListener("storage", syncStoreAdminNotifications);
       window.removeEventListener(ADMIN_NOTIFICATIONS_UPDATED_EVENT, syncStoreAdminNotifications);
     };
-  }, [isOpen]);
+  }, [isOpen, user?.email]);
 
   const hasActiveOffers = books.some(b => !!b.originalPrice || normalizeCategoryKey(b.category) === "offers");
 
@@ -664,15 +664,20 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       }
     });
 
-    // Listen to authorized admins
-    const adminsRef = collection(db, "admins");
-    const qAdmins = query(adminsRef, orderBy("grantedAt", "desc"));
-    const unsubscribeAdmins = onSnapshot(qAdmins, (snapshot) => {
-      const adminsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      setAuthorizedAdmins(adminsData);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, "admins");
-    });
+    // Only the permanent Founder and Manager may list all admin grants.
+    let unsubscribeAdmins = () => {};
+    if (isPermanentAdminEmail(user?.email)) {
+      const adminsRef = collection(db, "admins");
+      const qAdmins = query(adminsRef, orderBy("grantedAt", "desc"));
+      unsubscribeAdmins = onSnapshot(qAdmins, (snapshot) => {
+        const adminsData = snapshot.docs.map((adminDoc) => ({ id: adminDoc.id, ...adminDoc.data() }));
+        setAuthorizedAdmins(adminsData);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, "admins");
+      });
+    } else {
+      setAuthorizedAdmins([]);
+    }
 
     // Listen to all users
     const usersRef = collection(db, "users");
