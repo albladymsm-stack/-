@@ -46,17 +46,10 @@ import {
 } from "../utils/usersBanControls";
 import { RESPONSIVE_SIZES, sizeClass } from "../utils/responsiveSizingConfig";
 import {
-  AdminPromotionAlert,
   CodeSnippetRecord,
-  PromotedAdminEntry,
   deleteCodeSnippet,
   ensureDefaultCodeSnippets,
-  getAdminPromotionAlerts,
-  getPromotedAdminsList,
-  markAdminAlertRead,
-  markAllAdminAlertsRead,
   reloadLatestBuiltInSnippets,
-  removePromotedAdmin,
   saveCodeSnippet,
   validateCodeSnippet,
 } from "../utils/adminSessionCodeAndAlerts";
@@ -139,8 +132,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   const [banProcessingKey, setBanProcessingKey] = useState<string | null>(null);
   const [confirmCleanProducts, setConfirmCleanProducts] = useState(false);
   const [cleaningProducts, setCleaningProducts] = useState(false);
-  const [promotedAdminsList, setPromotedAdminsList] = useState<PromotedAdminEntry[]>([]);
-  const [adminAlerts, setAdminAlerts] = useState<AdminPromotionAlert[]>([]);
   const [codeSnippets, setCodeSnippets] = useState<CodeSnippetRecord[]>([]);
   const [selectedSnippetId, setSelectedSnippetId] = useState<string>("");
   const [snippetTitle, setSnippetTitle] = useState<string>("");
@@ -511,8 +502,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   useEffect(() => {
     if (!isOpen) return;
 
-    setPromotedAdminsList(getPromotedAdminsList());
-    setAdminAlerts(getAdminPromotionAlerts());
     const initialSnippets = ensureDefaultCodeSnippets(BUILT_IN_CODE_SNIPPETS);
     setCodeSnippets(initialSnippets);
     if (initialSnippets.length > 0) {
@@ -1446,10 +1435,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
   useEffect(() => {
     if (!isOpen) return;
-    if (viewMode === "admins") {
-      setPromotedAdminsList(getPromotedAdminsList());
-      setAdminAlerts(getAdminPromotionAlerts());
-    } else if (viewMode === "code") {
+    if (viewMode === "code") {
       const synced = ensureDefaultCodeSnippets(BUILT_IN_CODE_SNIPPETS);
       setCodeSnippets(synced);
       if (synced.length > 0) {
@@ -1554,15 +1540,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
     setProcessingId(adminId);
     try {
-      const localRes = removePromotedAdmin({
-        actorEmail: user?.email,
-        targetEmail: adminEmail,
-        targetId: adminId,
-      });
-      if (localRes.list) {
-        setPromotedAdminsList(localRes.list);
-      }
-
       const normTarget = String(adminEmail || "").trim().toLowerCase();
       const matchingFirestoreAdmins = authorizedAdmins.filter(
         (a) => a.id === adminId || (normTarget && String(a.email || "").trim().toLowerCase() === normTarget)
@@ -1587,9 +1564,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     }
   };
 
-  const unreadPromotionAlertsCount = isPermanentAdminEmail(user?.email)
-    ? adminAlerts.filter((a) => !(a.readBy || []).includes(String(user?.email || "").trim().toLowerCase())).length
-    : 0;
+  const unreadPromotionAlertsCount = 0;
   const unreadStoreNotificationsCount = storeAdminNotifications.filter((n) => !n.read).length;
 
   if (!isOpen) return null;
@@ -3628,7 +3603,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                <div className={`bg-white/5 border border-white/5 space-y-4 ${sizeClass(RESPONSIVE_SIZES.adminPanel.cardMobile, RESPONSIVE_SIZES.adminPanel.cardDesktop)}`}>
                  <div>
                     <h3 className="text-lg md:text-xl font-black text-white">{language === 'ar' ? 'إدارة المسؤولين' : 'Authorized Admins'}</h3>
-                    <p className="text-xs md:text-sm text-white/40">{language === 'ar' ? 'قائمة المسؤولين الدائمين والمترقّين برمز الأدمن (تنتهي صلاحيتهم عند تسجيل الخروج أو الحذف).' : 'Permanent and secret-code promoted administrators.'}</p>
+                    <p className="text-xs md:text-sm text-white/40">{language === 'ar' ? 'قائمة المسؤولين الدائمين والمسؤولين الإضافيين الذين منحهم المؤسس الصلاحية.' : 'Permanent administrators and additional administrators explicitly granted by the Founder.'}</p>
                  </div>
                  <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-xs text-indigo-200 leading-relaxed space-y-1">
                    <p className="font-bold">
@@ -3644,72 +3619,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                  </div>
                </div>
 
-               {isPermanentAdminEmail(user?.email) && (
-                 <div className={`bg-amber-500/[0.04] border border-amber-500/25 space-y-3 ${sizeClass(RESPONSIVE_SIZES.adminPanel.cardMobile, RESPONSIVE_SIZES.adminPanel.cardDesktop)}`}>
-                   <div className="flex flex-wrap items-center justify-between gap-2">
-                     <div className="flex items-center gap-2">
-                       <Bell size={16} className="text-amber-400" />
-                       <h4 className="text-sm font-black text-white">
-                         {language === 'ar' ? 'تنبيهات دخول الأدمن بالرمز' : 'Secret-Code Admin Alerts'}
-                       </h4>
-                       {unreadPromotionAlertsCount > 0 && (
-                         <span className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-black tabular-nums">
-                           {unreadPromotionAlertsCount} {language === 'ar' ? 'جديد' : 'new'}
-                         </span>
-                       )}
-                     </div>
-                     {adminAlerts.length > 0 && unreadPromotionAlertsCount > 0 && (
-                       <button
-                         type="button"
-                         onClick={() => setAdminAlerts(markAllAdminAlertsRead(user?.email))}
-                         className="px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold hover:bg-amber-500/25 transition-all cursor-pointer"
-                       >
-                         {language === 'ar' ? 'تحديد الكل كمقروء' : 'Mark All Read'}
-                       </button>
-                     )}
-                   </div>
-
-                   {adminAlerts.length === 0 ? (
-                     <p className="text-xs text-white/40">
-                       {language === 'ar' ? 'لا توجد تنبيهات تفعيل بالرمز حتى الآن.' : 'No secret-code promotion alerts yet.'}
-                     </p>
-                   ) : (
-                     <div className="space-y-2 max-h-56 overflow-y-auto no-scrollbar">
-                       {adminAlerts.map((alertItem) => {
-                         const reader = String(user?.email || "").trim().toLowerCase();
-                         const isRead = reader ? (alertItem.readBy || []).includes(reader) : true;
-                         return (
-                           <div
-                             key={alertItem.id}
-                             className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                               isRead
-                                 ? 'bg-white/[0.02] border-white/10 text-white/60'
-                                 : 'bg-amber-500/10 border-amber-500/35 text-white'
-                             }`}
-                           >
-                             <div className="min-w-0 space-y-0.5">
-                               <p className="text-xs font-bold leading-relaxed break-words">{alertItem.message}</p>
-                               <p className="text-[10px] text-white/40 tabular-nums">
-                                 {new Date(alertItem.createdAt).toLocaleString(language === 'ar' ? 'ar-SA' : 'en-US')}
-                               </p>
-                             </div>
-                             {!isRead && (
-                               <button
-                                 type="button"
-                                 onClick={() => setAdminAlerts(markAdminAlertRead(alertItem.id, user?.email))}
-                                 className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-black text-amber-300 shrink-0 cursor-pointer"
-                               >
-                                 {language === 'ar' ? 'تحديد كمقروء' : 'Mark Read'}
-                               </button>
-                             )}
-                           </div>
-                         );
-                       })}
-                     </div>
-                   )}
-                 </div>
-               )}
-
                <div className="grid gap-3 md:gap-4">
                   {(() => {
                     const mergedAdmins: any[] = [...authorizedAdmins];
@@ -3717,19 +3626,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                       const norm = String(email || "").trim().toLowerCase();
                       return Boolean(norm) && mergedAdmins.some((a) => String(a.email || "").trim().toLowerCase() === norm);
                     };
-
-                    for (const promoted of promotedAdminsList) {
-                      if (!mergedAdmins.some((a) => a.id === promoted.id) && !hasEmail(promoted.email)) {
-                        mergedAdmins.push({
-                          id: promoted.id,
-                          email: promoted.email,
-                          name: promoted.name,
-                          promotedAt: promoted.promotedAt,
-                          isSessionOnly: promoted.isSessionOnly,
-                          isPermanent: promoted.isPermanent,
-                        });
-                      }
-                    }
 
                     const hasFounder = mergedAdmins.some((a) => isFounderEmail(a.email));
                     const hasManager = mergedAdmins.some((a) => isManagerEmail(a.email));
