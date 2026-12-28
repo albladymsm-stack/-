@@ -1,3 +1,4 @@
+import { auth } from "../lib/firebase";
 export const ADMIN_NOTIFICATIONS_KEY = "store_admin_notifications_v1";
 export const ADMIN_NOTIFICATIONS_UPDATED_EVENT = "admin_notifications_updated";
 export const OWNER_EMAILS = [
@@ -34,6 +35,11 @@ export interface EmailActionResponse {
     };
   };
   error?: string;
+}
+
+async function getCurrentAdminToken(): Promise<string | undefined> {
+  const currentUser = auth.currentUser;
+  return currentUser ? currentUser.getIdToken() : undefined;
 }
 
 async function postEmailAction(
@@ -105,7 +111,7 @@ export function sendNewBookOrderEmailToOwners(
 }
 
 // 3. عند موافقة صاحب المتجر على طلب كتاب للزبون -> يرسل إيميل للزبون
-export function sendOrderApprovedEmailToCustomer(order: {
+export async function sendOrderApprovedEmailToCustomer(order: {
   id: string;
   customerEmail?: string;
   email?: string;
@@ -121,17 +127,19 @@ export function sendOrderApprovedEmailToCustomer(order: {
       error: "بريد الزبون غير متوفر",
     });
   }
+  const token = await getCurrentAdminToken();
+  if (!token) return { ok: false, error: "يجب تسجيل الدخول بحساب إداري موثّق." };
   return postEmailAction("/order-approved", {
     to: recipient,
     orderId: order.id,
     customerName: order.customerName || "",
     bookTitle: order.bookTitle || order.title || "كتاب رقمي",
     amount: order.amount ?? "-",
-  });
+  }, token);
 }
 
 // 4. عند الرد على تذكرة -> يرسل إيميل للزبون برقم التذكرة
-export function sendTicketReplyEmailToCustomer(
+export async function sendTicketReplyEmailToCustomer(
   ticket: { id: string; customerEmail?: string; issue?: string },
   replyText: string,
   customEndpoint?: string
@@ -142,6 +150,8 @@ export function sendTicketReplyEmailToCustomer(
       error: "لا يوجد بريد إلكتروني للعميل",
     });
   }
+  const token = await getCurrentAdminToken();
+  if (!token) return { ok: false, error: "يجب تسجيل الدخول بحساب إداري موثّق." };
   const payload = {
     to: ticket.customerEmail,
     ticketId: ticket.id,
@@ -152,7 +162,7 @@ export function sendTicketReplyEmailToCustomer(
   if (customEndpoint && customEndpoint !== "/api/notifications/ticket-reply-email") {
     return fetch(customEndpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload),
     })
       .then(async (res) => {
@@ -161,11 +171,11 @@ export function sendTicketReplyEmailToCustomer(
       })
       .catch((err) => ({ ok: false, error: err?.message || "Network error" }));
   }
-  return postEmailAction("/ticket-reply", payload);
+  return postEmailAction("/ticket-reply", payload, token);
 }
 
 // 5. عند إطلاق عرض جديد -> يرسل لكل الزبائن المسجلين (BCC)
-export function sendOfferEmailToAllCustomers({
+export async function sendOfferEmailToAllCustomers({
   offerTitle,
   offerDetails,
   customerEmails,
@@ -174,11 +184,13 @@ export function sendOfferEmailToAllCustomers({
   offerDetails: string;
   customerEmails: string[];
 }) {
+  const token = await getCurrentAdminToken();
+  if (!token) return { ok: false, error: "يجب تسجيل الدخول بحساب إداري موثّق." };
   return postEmailAction("/promo-offer", {
     recipients: customerEmails,
     offerTitle,
     offerDetails,
-  });
+  }, token);
 }
 
 export function getAdminNotifications(): StoreAdminNotification[] {
