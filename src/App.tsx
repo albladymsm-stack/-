@@ -812,8 +812,6 @@ export default function App() {
                   </span>
                   {!isAuthorizedAdmin && (
                     <>
-}
-
                       <button 
                         onClick={() => setIsOrdersOpen(true)}
                         className={`flex items-center gap-1.5 ${sizeClass(RESPONSIVE_SIZES.header.adminBtnMobile, RESPONSIVE_SIZES.header.adminBtnDesktop)} bg-emerald-500/10 border border-emerald-500/30 font-black transition-all hover:bg-emerald-500/20 text-emerald-400 group whitespace-nowrap`}
