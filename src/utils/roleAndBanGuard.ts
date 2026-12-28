@@ -203,3 +203,6 @@ export function canActorBanTarget(
   return { allowed: true, reason: "" };
 }
 
+export function isFounderOrManager(email?: string | null): boolean {
+  return isFounderEmail(email) || isManagerEmail(email);
+}
