@@ -499,6 +499,25 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   };
 
   useEffect(() => {
+    if (!isOpen || !isFounderEmail(user?.email)) return;
+    const migrateLegacyAdminGrantTimestamps = async () => {
+      const snapshot = await getDocs(collection(db, "admins"));
+      await Promise.all(snapshot.docs.map((adminDoc) => {
+        if (adminDoc.id === user?.uid) return Promise.resolve();
+        const data = adminDoc.data();
+        if (String(data.email || "").toLowerCase() === "bjh788822@gmail.com") return Promise.resolve();
+        if (data.grantedAt) return Promise.resolve();
+        return updateDoc(doc(db, "admins", adminDoc.id), {
+          grantedAt: data.createdAt || serverTimestamp(),
+        });
+      }));
+    };
+    void migrateLegacyAdminGrantTimestamps().catch((error) => {
+      console.error("Legacy admin grant migration failed:", error);
+    });
+  }, [isOpen, user?.email, user?.uid]);
+
+  useEffect(() => {
     if (!isOpen) return;
     const migrateLegacyDeviceBanRecords = async () => {
       const snapshot = await getDocs(collection(db, "banned_devices"));
