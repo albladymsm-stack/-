@@ -5,14 +5,13 @@ import { CURRENCY_CONFIG } from "../constants";
 import React, { useState, useRef } from "react";
 import { translations } from "../translations";
 import { db, handleFirestoreError, OperationType } from "../lib/firebase";
-import { collection, query, where, getDocs, limit, updateDoc, doc, increment, arrayUnion, serverTimestamp } from "firebase/firestore";
+import { updateDoc, doc, increment, arrayUnion, serverTimestamp } from "firebase/firestore";
 import { useFirebase } from "../context/FirebaseContext";
 import { ToastType } from "./Toast";
 import { ConfirmationResult } from "firebase/auth";
 import { paymentService } from "../services/paymentService";
 import { verifyBankReceipt } from "../services/geminiService";
 import { notifyNewBookOrderPending } from "../utils/adminNotifications";
-import { buildCouponUserContext, validateCouponForUser } from "../utils/couponValidation";
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -203,43 +202,35 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, a
 
   const handleApplyCoupon = async () => {
     if (!couponInput.trim()) return;
+    if (!user) {
+      showToast("يرجى تسجيل الدخول أولاً للتحقق من الكوبون.", "error");
+      return;
+    }
     setIsValidatingCoupon(true);
     try {
-      const q = query(
-        collection(db, "coupons"), 
-        where("code", "==", couponInput.trim().toUpperCase()),
-        where("active", "==", true),
-        limit(1)
-      );
-      const snapshot = await getDocs(q);
-      
-      if (snapshot.empty) {
-        showToast("كود الخصم غير صحيح أو منتهي الصلاحية.", "error");
-        setAppliedCoupon(null);
-        return;
-      }
-
-      const couponData = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as Coupon;
-      const couponUserContext = buildCouponUserContext({
-        uid: user?.uid,
-        email: user?.email,
-        creationTime: user?.metadata?.creationTime,
-        myOrders,
-        profile,
+      const idToken = await user.getIdToken();
+      const response = await fetch("/api/coupons/validate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          code: couponInput.trim().toUpperCase(),
+          subtotal: convert(activePackage ? activePackage.price : total),
+        }),
       });
-
-      const validation = validateCouponForUser(couponData, couponUserContext);
-      if (!validation.valid) {
-        showToast(validation.message, "error");
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result?.valid !== true || !result?.coupon) {
+        showToast(result?.error || "كود الخصم غير صحيح أو غير متاح لهذا الحساب.", "error");
         setAppliedCoupon(null);
         return;
       }
-
-      setAppliedCoupon(couponData);
-      showToast(validation.message, "success");
+      setAppliedCoupon(result.coupon as Coupon);
+      showToast("تم تطبيق الكوبون والتحقق منه بأمان.", "success");
     } catch (error) {
       console.error("Coupon validation error:", error);
-      showToast("حدث خطأ أثناء التحقق من كود الخصم.", "error");
+      showToast("تعذر التحقق من كود الخصم حالياً.", "error");
     } finally {
       setIsValidatingCoupon(false);
     }
@@ -251,9 +242,9 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, a
     if (!appliedCoupon) return 0;
     const subtotal = convert(effectiveTotal);
     if (appliedCoupon.type === 'percentage') {
-      return (subtotal * appliedCoupon.value) / 100;
+      return Math.min(subtotal, (subtotal * appliedCoupon.value) / 100);
     } else {
-      return appliedCoupon.value; // Value already in USD? Assuming standard storage
+      return Math.min(subtotal, appliedCoupon.value);
     }
   };
 
@@ -396,17 +387,24 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, a
     }
 
     if (appliedCoupon) {
-      const couponUserContext = buildCouponUserContext({
-        uid: user.uid,
-        email: user.email,
-        creationTime: user.metadata?.creationTime,
-        myOrders,
-        profile,
-      });
-      const couponCheck = validateCouponForUser(appliedCoupon, couponUserContext);
-      if (!couponCheck.valid) {
-        setAppliedCoupon(null);
-        showToast(couponCheck.message, "error");
+      try {
+        const token = await user.getIdToken();
+        const couponResponse = await fetch("/api/coupons/validate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            code: appliedCoupon.code,
+            subtotal: convert(activePackage ? activePackage.price : total),
+          }),
+        });
+        const couponResult = await couponResponse.json().catch(() => ({}));
+        if (!couponResponse.ok || couponResult?.valid !== true) {
+          setAppliedCoupon(null);
+          showToast(couponResult?.error || "لم يعد هذا الكوبون صالحاً للاستخدام.", "error");
+          return;
+        }
+      } catch {
+        showToast("تعذر إعادة التحقق من الكوبون. حاول مرة أخرى.", "error");
         return;
       }
     }
