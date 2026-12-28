@@ -232,7 +232,7 @@ service cloud.firestore {
 
     // -- Admin Lookups --
     match /admins/{userId} {
-      allow read: if isEmailAdmin();
+      allow read: if isEmailAdmin() || isOwner(userId);
       // Only the verified founder can grant or revoke additional administrator access.
       // The founder and primary manager are protected by the email allowlist above.
       allow create: if isFounder() && userId != request.auth.uid &&
