@@ -71,8 +71,23 @@ async function verifyAdminBearerToken(req: Request, res: Response, next: NextFun
 
   try {
     const decoded = await adminAuth.verifyIdToken(token);
-    if (!decoded.email || !ADMIN_OWNER_EMAILS.has(decoded.email.toLowerCase()) || decoded.email_verified !== true) {
+    const normalizedEmail = String(decoded.email || "").toLowerCase();
+    if (!normalizedEmail || !ADMIN_OWNER_EMAILS.has(normalizedEmail) || decoded.email_verified !== true) {
       return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذا الإجراء" });
+    }
+
+    // The primary manager remains an administrator unless the founder has
+    // explicitly banned the manager account or its registered device/email.
+    if (normalizedEmail === "bjh788822@gmail.com") {
+      const adminDb = getFirebaseAdminDb();
+      if (!adminDb) {
+        return res.status(503).json({ error: "تعذر التحقق من حالة صلاحية المدير" });
+      }
+      const managerDoc = await adminDb.collection("users").doc(decoded.uid).get();
+      const managerData = managerDoc.data() || {};
+      if (managerData.isBanned === true || managerData.emailBanned === true || managerData.deviceBanned === true) {
+        return res.status(403).json({ error: "تم تعليق صلاحية المدير من قبل المؤسس" });
+      }
     }
     return next();
   } catch {
@@ -689,8 +704,8 @@ async function startServer() {
         const currencyRate =
           (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
         const subtotalInCurrency = subtotalSar * currencyRate;
-        const discount = couponCode && req.bearerToken
-          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken, req.verifiedUser?.uid)
+        const discount = couponCode
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.verifiedUser?.uid)
           : 0;
         authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
       } else if (typeof expectedAmount !== "number") {
