@@ -523,17 +523,37 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       const snapshot = await getDocs(collection(db, "banned_devices"));
       await Promise.all(snapshot.docs.map((deviceDoc) => {
         const data = deviceDoc.data();
-        if (!("userEmail" in data) && !("bannedBy" in data)) return Promise.resolve();
-        return updateDoc(doc(db, "banned_devices", deviceDoc.id), {
-          userEmail: deleteField(),
-          bannedBy: deleteField(),
-        });
+        const matchedUser = allUsers.find((candidate) => candidate.deviceId === deviceDoc.id);
+        const userId = typeof data.userId === "string" ? data.userId : matchedUser?.uid;
+        if (!userId) {
+          console.warn("Skipping legacy device-ban record without a resolvable user ID:", deviceDoc.id);
+          return Promise.resolve();
+        }
+        const safeBannedAt = typeof data.bannedAt === "string"
+          ? data.bannedAt
+          : typeof data.bannedAt?.toDate === "function"
+            ? data.bannedAt.toDate().toISOString()
+            : new Date().toISOString();
+        const safeData = {
+          deviceId: deviceDoc.id,
+          userId,
+          banned: data.banned === true,
+          bannedAt: safeBannedAt,
+        };
+        const alreadySafe =
+          Object.keys(data).length === 4 &&
+          data.deviceId === safeData.deviceId &&
+          data.userId === safeData.userId &&
+          data.banned === safeData.banned &&
+          data.bannedAt === safeData.bannedAt;
+        if (alreadySafe) return Promise.resolve();
+        return setDoc(doc(db, "banned_devices", deviceDoc.id), safeData);
       }));
     };
     void migrateLegacyDeviceBanRecords().catch((error) => {
       console.error("Legacy device-ban metadata migration failed:", error);
     });
-  }, [isOpen]);
+  }, [isOpen, allUsers]);
 
   useEffect(() => {
     if (!isOpen) return;
