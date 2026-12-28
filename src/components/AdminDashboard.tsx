@@ -523,9 +523,11 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       const snapshot = await getDocs(collection(db, "banned_devices"));
       await Promise.all(snapshot.docs.map((deviceDoc) => {
         const data = deviceDoc.data();
-        const matchedUser = allUsers.find((candidate) => candidate.deviceId === deviceDoc.id);
-        const userId = typeof data.userId === "string" ? data.userId : matchedUser?.uid;
-        if (!userId) {
+        const userId = typeof data.userId === "string" ? data.userId : undefined;
+        const matchedUser = allUsers.find((candidate) => candidate.uid === userId) ||
+          allUsers.find((candidate) => candidate.deviceId === deviceDoc.id);
+        const resolvedUserId = userId || matchedUser?.uid;
+        if (!resolvedUserId) {
           console.warn("Skipping legacy device-ban record without a resolvable user ID:", deviceDoc.id);
           return Promise.resolve();
         }
@@ -536,8 +538,11 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
             : new Date().toISOString();
         const safeData = {
           deviceId: deviceDoc.id,
-          userId,
-          banned: data.banned === true,
+          userId: resolvedUserId,
+          banned: (matchedUser && isFounderEmail(matchedUser.email)) ||
+            (!matchedUser && resolvedUserId === user?.uid && isFounderEmail(user?.email))
+            ? false
+            : data.banned === true,
           bannedAt: safeBannedAt,
         };
         const alreadySafe =
