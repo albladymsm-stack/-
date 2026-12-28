@@ -155,6 +155,31 @@ async function requireGoogleAuth(req: AuthenticatedRequest, res: Response, next:
 
   try {
     const decoded = await adminAuth.verifyIdToken(token);
+    const normalizedEmail = String(decoded.email || "").toLowerCase();
+    if (normalizedEmail !== "albladymsm@gmail.com") {
+      const projectId = firebaseConfig.projectId;
+      const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+      const userUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(decoded.uid)}`;
+      const userResponse = await fetch(userUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (userResponse.status !== 404 && !userResponse.ok) {
+        return res.status(503).json({ accepted: false, error: "تعذر التحقق من حالة الحساب." });
+      }
+      if (userResponse.ok) {
+        const userDocument = await userResponse.json() as {
+          fields?: Record<string, { booleanValue?: boolean }>;
+        };
+        const userFields = userDocument.fields || {};
+        if (
+          userFields.isBanned?.booleanValue === true ||
+          userFields.emailBanned?.booleanValue === true ||
+          userFields.deviceBanned?.booleanValue === true
+        ) {
+          return res.status(403).json({ accepted: false, error: "هذا الحساب موقوف عن استخدام خدمات المتجر." });
+        }
+      }
+    }
     req.verifiedUser = {
       uid: decoded.uid,
       name: String(decoded.name || decoded.email || "عميل"),
