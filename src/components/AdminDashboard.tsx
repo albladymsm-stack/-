@@ -634,7 +634,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           "BOT_ADMIN_API_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SESSION_SECRET",
           "FIREBASE_SERVICE_ACCOUNT_JSON",
         ];
-        const sensitiveSettingCleanup: Record<string, unknown> = {};
+        const sensitiveSettingCleanup: Record<string, ReturnType<typeof deleteField>> = {};
         for (const key of sensitiveSettingKeys) {
           if (Object.prototype.hasOwnProperty.call(data, key)) {
             sensitiveSettingCleanup[key] = deleteField();
