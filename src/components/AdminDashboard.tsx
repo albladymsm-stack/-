@@ -1550,12 +1550,12 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       admin.id === targetUser.uid ||
       String(admin.email || "").trim().toLowerCase() === String(targetUser.email || "").trim().toLowerCase()
     );
-    if (!canGrantAdditionalAdmin(user?.email, targetUser.email, targetUser.uid, alreadyGranted)) {
-      showToast(language === "ar" ? "المؤسس فقط يستطيع منح صلاحية لمستخدم عادي." : "Only the Founder can grant access to an ordinary user.", "error");
-      return;
-    }
     if (alreadyGranted) {
       showToast(language === "ar" ? "هذا المستخدم لديه صلاحية أدمن بالفعل." : "This user is already an admin.", "info");
+      return;
+    }
+    if (!canGrantAdditionalAdmin(user?.email, targetUser.email, targetUser.uid, false)) {
+      showToast(language === "ar" ? "المؤسس فقط يستطيع منح صلاحية لمستخدم عادي." : "Only the Founder can grant access to an ordinary user.", "error");
       return;
     }
 
