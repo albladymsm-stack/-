@@ -312,6 +312,60 @@ async function fetchValidCouponDiscount(
   }
 }
 
+async function fetchCouponForCheckout(
+  couponCode: string,
+  subtotalInCurrency: number,
+  bearerToken: string,
+  userId: string
+): Promise<{ id: string; code: string; type: "percentage" | "fixed"; value: number; expiryDate: string; usageLimit: number; usageCount: number; active: boolean; audience: string; discount: number } | null> {
+  const normalized = couponCode.trim().toUpperCase();
+  if (!normalized || normalized.length > 64) return null;
+
+  const adminDb = getFirebaseAdminDb();
+  if (!adminDb) throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON or Google Cloud credentials are required for private coupon validation.");
+
+  const snapshot = await adminDb.collection("coupons").where("code", "==", normalized).limit(5).get();
+  const couponDoc = snapshot.docs.find((doc) => doc.data().active === true);
+  if (!couponDoc) return null;
+  const fields = couponDoc.data();
+
+  const expiryDate = typeof fields.expiryDate === "string" ? fields.expiryDate : "";
+  if (expiryDate && new Date(expiryDate) < new Date(new Date().setHours(0, 0, 0, 0))) return null;
+
+  const usageLimit = typeof fields.usageLimit === "number" ? fields.usageLimit : 0;
+  const usageCount = typeof fields.usageCount === "number" ? fields.usageCount : 0;
+  if (usageLimit > 0 && usageCount >= usageLimit) return null;
+
+  const usedBy = Array.isArray(fields.usedBy) ? fields.usedBy : [];
+  if (userId && usedBy.includes(userId)) return null;
+
+  const audience = typeof fields.audience === "string" ? fields.audience : "all_users";
+  if ((audience === "first_order" || audience === "new_users") &&
+      await hasUserPreviousOrders(firebaseConfig.projectId, firebaseConfig.firestoreDatabaseId || "(default)", userId, bearerToken)) {
+    return null;
+  }
+
+  const type = fields.type === "percentage" ? "percentage" : fields.type === "fixed" ? "fixed" : null;
+  const value = typeof fields.value === "number" ? fields.value : 0;
+  if (!type || value <= 0) return null;
+  const discount = type === "percentage"
+    ? Math.min(subtotalInCurrency, (subtotalInCurrency * value) / 100)
+    : Math.min(subtotalInCurrency, value);
+
+  return {
+    id: couponDoc.id,
+    code: String(fields.code || normalized),
+    type,
+    value,
+    expiryDate,
+    usageLimit,
+    usageCount,
+    active: true,
+    audience,
+    discount,
+  };
+}
+
 const SESSION_COOKIE_NAME = "session_id";
 const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 24; // 1 day
 const SESSION_SECRET = process.env.SESSION_SECRET || (process.env.NODE_ENV === "production" ? "" : crypto.randomBytes(32).toString("hex"));
@@ -489,6 +543,11 @@ const promoOfferEmailSchema = z.object({
   offerTitle: z.string().trim().min(1, "عنوان العرض مطلوب").max(150),
   offerDetails: z.string().trim().min(1, "تفاصيل العرض مطلوبة").max(2500),
   recipients: z.array(z.string().trim().max(200)).min(1, "لا توجد إيميلات زبائن محفوظة").max(1000),
+});
+
+const couponValidationSchema = z.object({
+  code: z.string().trim().min(1).max(64),
+  subtotal: z.number().finite().positive().max(1_000_000),
 });
 
 const verifyReceiptSchema = z.object({
@@ -778,6 +837,27 @@ async function startServer() {
         accepted: false,
         error: errObj?.message || "تعذر الاتصال بخدمة الفحص الذكي حالياً.",
       });
+    }
+  });
+
+  app.post("/api/coupons/validate", requireGoogleAuth, contactLimiter, async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = couponValidationSchema.safeParse(req.body ?? {});
+    if (!parsed.success || !req.verifiedUser || !req.bearerToken) {
+      return res.status(400).json({ ok: false, error: "بيانات الكوبون غير صالحة." });
+    }
+    try {
+      const coupon = await fetchCouponForCheckout(
+        parsed.data.code,
+        parsed.data.subtotal,
+        req.bearerToken,
+        req.verifiedUser.uid
+      );
+      if (!coupon) return res.status(200).json({ ok: false, valid: false, error: "رمز الكوبون غير صالح أو غير متاح لهذا الحساب." });
+      const { discount, ...safeCoupon } = coupon;
+      return res.status(200).json({ ok: true, valid: true, coupon: safeCoupon, discount });
+    } catch (error) {
+      console.error("Coupon validation endpoint failed:", error);
+      return res.status(503).json({ ok: false, error: "تعذر التحقق الآمن من الكوبون حالياً." });
     }
   });
 
