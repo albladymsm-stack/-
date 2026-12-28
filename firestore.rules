@@ -84,6 +84,7 @@ service cloud.firestore {
         isValidUser(incoming()) && (
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['ownedBookIds', 'isAdmin', 'isBanned', 'bannedAt', 'emailBanned', 'deviceBanned']) &&
+            !(incoming().diff(existing()).affectedKeys().hasAny(['isAdmin']) && !isFounder()) &&
             !((incoming().get('isBanned', false) == true || incoming().get('emailBanned', false) == true || incoming().get('deviceBanned', false) == true) && (userId == request.auth.uid || existing().email.lower() == 'albladymsm@gmail.com')) &&
             !(incoming().get('isAdmin', true) == false && existing().email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']) &&
             !(incoming().diff(existing()).affectedKeys().hasAny(['isBanned', 'bannedAt', 'emailBanned', 'deviceBanned']) && existing().email.lower() == 'bjh788822@gmail.com' && !isFounder())
@@ -92,7 +93,6 @@ service cloud.firestore {
             (incoming().diff(existing()).affectedKeys().hasOnly(['email'])) ||
             (incoming().diff(existing()).affectedKeys().hasOnly(['wishlist'])) ||
             (incoming().diff(existing()).affectedKeys().hasOnly(['deviceId'])) ||
-            (incoming().isAdmin == true && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isAdmin'])) ||
             (!isFounder() && incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'bannedAt']) && incoming().isBanned == true)
           ))
         );
