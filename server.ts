@@ -745,7 +745,7 @@ async function startServer() {
           (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
         const subtotalInCurrency = subtotalSar * currencyRate;
         const discount = couponCode
-          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.verifiedUser?.uid)
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken || "", req.verifiedUser?.uid)
           : 0;
         authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
       } else if (typeof expectedAmount !== "number") {
