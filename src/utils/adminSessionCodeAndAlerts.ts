@@ -1,6 +1,5 @@
 export const FOUNDER_EMAIL = "albladymsm@gmail.com";
 export const MANAGER_EMAIL = "bjh788822@gmail.com";
-export const ADMIN_SECRET_CODE = "ADMIN2026";
 
 export const SESSION_PROMOTED_KEY = "session_promoted_admin";
 export const PROMOTED_ADMINS_LIST_KEY = "promoted_admins_list";
@@ -68,96 +67,6 @@ export function getSessionPromotedAdmin(): PromotedAdminEntry | null {
   } catch {
     return null;
   }
-}
-
-/**
- * تفعيل الأدمن عبر الرمز:
- * - يسجله في قائمة الأدمن المؤقتين ليظهر للمؤسس/المدير في تبويب "الأدمن" ويمكن حذفه
- * - يرسل تنبيهاً للمؤسس والمدير بأن شخصاً أصبح أدمن
- * - يبقى للجلسة الحالية فقط وينتهي عند تسجيل الخروج (إلا للمؤسس والمدير)
- */
-export function promoteUserBySecretCode({
-  code,
-  currentUser,
-  onNotifyAdmins,
-  extraValidCode,
-}: {
-  code: string;
-  currentUser?: { id?: string; uid?: string; email?: string | null; name?: string | null } | null;
-  onNotifyAdmins?: (alertRecord: AdminPromotionAlert) => void;
-  extraValidCode?: string;
-}): {
-  ok: boolean;
-  entry?: PromotedAdminEntry;
-  alert?: AdminPromotionAlert;
-  message: string;
-} {
-  const trimmedCode = String(code || "").trim();
-  const isValidCode =
-    trimmedCode === ADMIN_SECRET_CODE ||
-    (Boolean(extraValidCode) && trimmedCode === String(extraValidCode).trim());
-
-  if (!isValidCode) {
-    return { ok: false, message: "رمز الأدمن غير صحيح." };
-  }
-
-  const email = normEmail(currentUser?.email);
-  const permanent = isPermanentAdmin(email);
-
-  const promotedEntry: PromotedAdminEntry = {
-    id: currentUser?.id || currentUser?.uid || `ADM-${Date.now()}`,
-    email: currentUser?.email || "مستخدم بالرمز",
-    name: currentUser?.name || currentUser?.email || "مستخدم بالرمز",
-    promotedAt: new Date().toISOString(),
-    isSessionOnly: !permanent,
-    isPermanent: permanent,
-  };
-
-  if (!permanent) {
-    try {
-      sessionStorage.setItem(SESSION_PROMOTED_KEY, JSON.stringify(promotedEntry));
-
-      const rawList = localStorage.getItem(PROMOTED_ADMINS_LIST_KEY);
-      const list: PromotedAdminEntry[] = rawList ? JSON.parse(rawList) : [];
-      const filtered = (Array.isArray(list) ? list : []).filter(
-        (item) => normEmail(item.email) !== email || (!email && item.id !== promotedEntry.id)
-      );
-      filtered.unshift(promotedEntry);
-      localStorage.setItem(PROMOTED_ADMINS_LIST_KEY, JSON.stringify(filtered));
-    } catch (err) {
-      console.error("تعذر حفظ صلاحية الأدمن المؤقتة:", err);
-    }
-  }
-
-  const alertRecord: AdminPromotionAlert = {
-    id: `ALT-${Date.now()}`,
-    targetEmails: [FOUNDER_EMAIL, MANAGER_EMAIL],
-    promotedEmail: promotedEntry.email,
-    message: `تنبيه: أصبح (${promotedEntry.email}) أدمن ودخل لوحة التحكم باستخدام رمز الأدمن.`,
-    createdAt: new Date().toISOString(),
-    readBy: [],
-  };
-
-  try {
-    const rawAlerts = localStorage.getItem(ADMIN_ALERTS_KEY);
-    const alerts: AdminPromotionAlert[] = rawAlerts ? JSON.parse(rawAlerts) : [];
-    const safeAlerts = Array.isArray(alerts) ? alerts : [];
-    safeAlerts.unshift(alertRecord);
-    localStorage.setItem(ADMIN_ALERTS_KEY, JSON.stringify(safeAlerts.slice(0, 50)));
-  } catch (err) {
-    console.error("تعذر حفظ التنبيه:", err);
-  }
-
-  if (typeof onNotifyAdmins === "function") {
-    onNotifyAdmins(alertRecord);
-  }
-
-  return {
-    ok: true,
-    entry: promotedEntry,
-    alert: alertRecord,
-    message: "تم تفعيل صلاحية الأدمن وظهور لوحة التحكم.",
-  };
 }
 
 /**
