@@ -22,8 +22,6 @@ import { books as staticBooks } from "./src/data/books";
 import { CURRENCY_CONFIG } from "./src/constants";
 import type { Currency } from "./src/types";
 
-const ADMIN_OWNER_EMAILS = new Set(["albladymsm@gmail.com", "bjh788822@gmail.com"]);
-
 function getFirebaseAdminApp() {
   if (!firebaseConfig.projectId || firebaseConfig.projectId === "remixed-project-id") {
     return null;
