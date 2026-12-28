@@ -628,11 +628,23 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     const unsubscribeSettings = onSnapshot(settingsRef, (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
-        if (Object.prototype.hasOwnProperty.call(data, "adminCode")) {
+        const sensitiveSettingKeys = [
+          "adminCode", "smtpPassword", "smtpPass", "emailPassword", "gmailPassword",
+          "apiKey", "geminiApiKey", "telegramBotToken", "botToken",
+          "BOT_ADMIN_API_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SESSION_SECRET",
+          "FIREBASE_SERVICE_ACCOUNT_JSON",
+        ];
+        const sensitiveSettingCleanup: Record<string, unknown> = {};
+        for (const key of sensitiveSettingKeys) {
+          if (Object.prototype.hasOwnProperty.call(data, key)) {
+            sensitiveSettingCleanup[key] = deleteField();
+          }
+        }
+        if (Object.keys(sensitiveSettingCleanup).length > 0) {
           void updateDoc(doc(db, "settings", "site"), {
-            adminCode: deleteField(),
+            ...sensitiveSettingCleanup,
             updatedAt: serverTimestamp(),
-          }).catch((error) => console.error("Failed to remove obsolete admin code:", error));
+          }).catch((error) => console.error("Failed to remove sensitive site settings:", error));
         }
         const storedSocial = readStoredSocialLinks();
         const resolvedSocial = resolveSocialLinks({
