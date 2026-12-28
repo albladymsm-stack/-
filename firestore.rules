@@ -381,8 +381,9 @@ service cloud.firestore {
 
     // -- Collection: Coupons --
     match /coupons/{couponId} {
-      allow get: if isAdmin() || isSignedIn();
-      allow list: if isAdmin();
+      // Coupon records contain private redemption metadata; customers validate
+      // codes through the authenticated server endpoint instead of direct reads.
+      allow get, list: if isAdmin();
       allow create: if isAdmin() && isValidCoupon(incoming());
       allow update: if isSignedIn() && (
         isAdmin() || (
