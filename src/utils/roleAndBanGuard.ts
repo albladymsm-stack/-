@@ -206,3 +206,15 @@ export function canActorBanTarget(
 export function isFounderOrManager(email?: string | null): boolean {
   return isFounderEmail(email) || isManagerEmail(email);
 }
+
+export function canGrantAdditionalAdmin(
+  actorEmail?: string | null,
+  targetEmail?: string | null,
+  targetUid?: string | null,
+  alreadyGranted = false
+): boolean {
+  return isFounderEmail(actorEmail) &&
+    Boolean(targetUid && !targetUid.startsWith("__")) &&
+    !isPermanentAdminEmail(targetEmail) &&
+    !alreadyGranted;
+}
