@@ -629,10 +629,12 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       if (docSnap.exists()) {
         const data = docSnap.data();
         const sensitiveSettingKeys = [
-          "adminCode", "smtpPassword", "smtpPass", "emailPassword", "gmailPassword",
-          "apiKey", "geminiApiKey", "telegramBotToken", "botToken",
-          "BOT_ADMIN_API_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SESSION_SECRET",
-          "FIREBASE_SERVICE_ACCOUNT_JSON",
+          "adminCode", "smtpPassword", "smtpPass", "smtpUser", "smtpUsername",
+          "emailPassword", "emailUser", "gmailPassword", "apiKey", "geminiApiKey",
+          "GEMINI_API_KEY", "GOOGLE_API_KEY", "telegramBotToken", "TELEGRAM_BOT_TOKEN",
+          "botToken", "BOT_ADMIN_API_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SESSION_SECRET",
+          "FIREBASE_SERVICE_ACCOUNT_JSON", "GOOGLE_SERVICE_ACCOUNT_JSON",
+          "serviceAccountJson", "privateKey", "private_key",
         ];
         const sensitiveSettingCleanup: Record<string, ReturnType<typeof deleteField>> = {};
         for (const key of sensitiveSettingKeys) {
