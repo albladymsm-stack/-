@@ -85,19 +85,21 @@ async function verifyAdminBearerToken(req: Request, res: Response, next: NextFun
       const userResponse = await fetch(userUrl, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!userResponse.ok) {
+      if (userResponse.status !== 404 && !userResponse.ok) {
         return res.status(503).json({ error: "تعذر التحقق من حالة صلاحية المدير" });
       }
-      const userDocument = await userResponse.json() as {
-        fields?: Record<string, { booleanValue?: boolean }>;
-      };
-      const userFields = userDocument.fields || {};
-      if (
-        userFields.isBanned?.booleanValue === true ||
-        userFields.emailBanned?.booleanValue === true ||
-        userFields.deviceBanned?.booleanValue === true
-      ) {
-        return res.status(403).json({ error: "تم تعليق صلاحية المدير من قبل المؤسس" });
+      if (userResponse.ok) {
+        const userDocument = await userResponse.json() as {
+          fields?: Record<string, { booleanValue?: boolean }>;
+        };
+        const userFields = userDocument.fields || {};
+        if (
+          userFields.isBanned?.booleanValue === true ||
+          userFields.emailBanned?.booleanValue === true ||
+          userFields.deviceBanned?.booleanValue === true
+        ) {
+          return res.status(403).json({ error: "تم تعليق صلاحية المدير من قبل المؤسس" });
+        }
       }
     }
     return next();
