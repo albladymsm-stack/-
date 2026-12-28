@@ -236,14 +236,12 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       tiktok: storedSocial.tiktok,
       telegram: storedSocial.telegram,
       youtube: storedSocial.youtube,
-      adminCode: "",
       siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
       bingVerification: "",
       pinterestVerification: ""
     };
   });
-  const [currentAdminCode, setCurrentAdminCode] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [editUrl, setEditUrl] = useState("");
   const [editCoverImage, setEditCoverImage] = useState("");
@@ -605,6 +603,12 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     const unsubscribeSettings = onSnapshot(settingsRef, (doc) => {
       if (doc.exists()) {
         const data = doc.data();
+        if (Object.prototype.hasOwnProperty.call(data, "adminCode")) {
+          void updateDoc(doc(db, "settings", "site"), {
+            adminCode: deleteField(),
+            updatedAt: serverTimestamp(),
+          }).catch((error) => console.error("Failed to remove obsolete admin code:", error));
+        }
         const storedSocial = readStoredSocialLinks();
         const resolvedSocial = resolveSocialLinks({
           snapchat: data.snapchat || storedSocial.snapchat || DEFAULT_SOCIAL_LINKS.snapchat,
@@ -627,13 +631,11 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
           tiktok: resolvedSocial.tiktok,
           telegram: resolvedSocial.telegram,
           youtube: resolvedSocial.youtube,
-          adminCode: data.adminCode || "",
           siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
           bingVerification: data.bingVerification || "",
           pinterestVerification: data.pinterestVerification || ""
         });
-        setCurrentAdminCode(data.adminCode || "");
       }
     });
 
@@ -721,31 +723,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         subscriptionLink: deleteField(),
         updatedAt: serverTimestamp()
       }, { merge: true });
-
-      // Handle Admin Registration Code logic
-      if (settings.adminCode !== currentAdminCode) {
-        // If old code exists, delete its registration document
-        if (currentAdminCode) {
-          try {
-            await deleteDoc(doc(db, "admin_registration", currentAdminCode));
-          } catch (err) {
-            console.error("Error deleting old admin code:", err);
-          }
-        }
-
-        // Create new registration document if code is set
-        if (settings.adminCode) {
-          try {
-            await setDoc(doc(db, "admin_registration", settings.adminCode), {
-              active: true,
-              createdAt: serverTimestamp()
-            });
-          } catch (err) {
-            console.error("Error creating new admin registration doc:", err);
-          }
-        }
-        setCurrentAdminCode(settings.adminCode);
-      }
 
       showToast(language === 'ar' ? 'تم حفظ الإعدادات' : 'Settings saved', 'success');
     } catch (error) {
@@ -3540,113 +3517,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
             </div>
           ) : viewMode === 'settings' ? (
             <div className="max-w-2xl mx-auto space-y-8 pb-10">
-               <div className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-6">
-                 <div className="flex items-center gap-3 mb-2">
-                   <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-400">
-                     <Search size={18} />
-                   </div>
-                   <h3 className="text-lg font-black text-white">{language === 'ar' ? 'تحسين محركات البحث والتوثيق' : 'SEO & Site Verification'}</h3>
-                 </div>
-
-                 <div className="grid gap-4">
-                   <div className="space-y-2">
-                     <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'رابط الموقع الرئيسي (Canonical URL)' : 'Canonical Site URL'}</label>
-                     <input 
-                       type="text"
-                       value={settings.siteUrl}
-                       onChange={(e) => setSettings({...settings, siteUrl: e.target.value})}
-                       className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                       placeholder="https://yourdomain.com"
-                     />
-                   </div>
-
-                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                     <div className="space-y-2">
-                       <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'كود توثيق قوقل (Search Console)' : 'Google Site Verification'}</label>
-                       <input 
-                         type="text"
-                         value={settings.googleVerification}
-                         onChange={(e) => setSettings({...settings, googleVerification: e.target.value})}
-                         className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                       />
-                     </div>
-                     <div className="space-y-2">
-                       <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'كود توثيق بينج (Bing)' : 'Bing Site Verification'}</label>
-                       <input 
-                         type="text"
-                         value={settings.bingVerification}
-                         onChange={(e) => setSettings({...settings, bingVerification: e.target.value})}
-                         className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                       />
-                     </div>
-                   </div>
-
-                   <div className="space-y-2">
-                     <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'كود توثيق بنترست (Pinterest)' : 'Pinterest Verification'}</label>
-                     <input 
-                       type="text"
-                       value={settings.pinterestVerification}
-                       onChange={(e) => setSettings({...settings, pinterestVerification: e.target.value})}
-                       className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                     />
-                   </div>
-                 </div>
-               </div>
-
-               <div className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-6">
-                  <div className="flex items-center gap-3 mb-2">
-                    <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-400">
-                      <MessageSquare size={18} />
-                    </div>
-                    <h3 className="text-lg font-black text-white">{language === 'ar' ? 'روابط التواصل' : 'Contact Links'}</h3>
-                  </div>
-
-                 <div className="grid gap-4">
-                   <div className="space-y-2">
-                     <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'رقم الواتساب (مع رمز الدولة)' : 'WhatsApp Number (with country code)'}</label>
-                     <input 
-                       type="text"
-                       value={settings.whatsapp}
-                       onChange={(e) => setSettings({...settings, whatsapp: e.target.value})}
-                       className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                       placeholder="+966..."
-                     />
-                   </div>
-
-                   <div className="space-y-2">
-                     <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'البريد الإلكتروني' : 'Support Email'}</label>
-                     <input 
-                       type="email"
-                       value={settings.email}
-                       onChange={(e) => setSettings({...settings, email: e.target.value})}
-                       className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                     />
-                   </div>
-                 </div>
-              </div>
-
-              <div className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-6">
-                <div className="flex items-center gap-3 mb-2">
-                  <div className="w-8 h-8 rounded-lg bg-red-500/10 flex items-center justify-center text-red-500">
-                    <ShieldCheck size={18} />
-                  </div>
-                  <h3 className="text-lg font-black text-white">{language === 'ar' ? 'التحكم في الوصول' : 'Access Control'}</h3>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'رمز التسجيل كادمن' : 'Admin Registration Code'}</label>
-                  <p className="text-[9px] text-white/30 italic mb-2">{language === 'ar' ? 'هذا الرمز يستخدمه المستخدمون العاديون لترقية حساباتهم إلى أدمن.' : 'This code is used by regular users to upgrade their accounts to admin.'}</p>
-                  <input 
-                    type="text"
-                    value={settings.adminCode}
-                    onChange={(e) => setSettings({...settings, adminCode: e.target.value})}
-                    className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                    placeholder="e.g. ADMIN_SECRET_2024"
-                  />
-                </div>
-              </div>
-
-              <div dir={language === 'ar' ? 'rtl' : 'ltr'} className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-4">
+               <div dir={language === 'ar' ? 'rtl' : 'ltr'} className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-4">
                  <div className="flex items-center gap-3 mb-2">
                    <div className="w-8 h-8 rounded-lg bg-yellow-500/10 flex items-center justify-center text-yellow-500">
                      <Star size={18} />
