@@ -6,6 +6,7 @@ on:
     paths:
       - "src/**"
       - "firestore.rules"
+      - "firebase.json"
       - "package.json"
       - "package-lock.json"
       - "tsconfig.json"
@@ -31,6 +32,12 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Set up Java for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
       # npm install regenerates the lockfile in the runner because the branch
       # currently contains a stale lockfile. The generated file is uploaded
       # for review; it is not pushed or merged automatically.
@@ -51,6 +58,9 @@ jobs:
           git push
       - name: Verify refreshed lockfile with npm ci
         run: npm ci --no-audit --no-fund
+
+      - name: Validate Firestore security rules in Emulator
+        run: npx --yes firebase-tools@latest emulators:exec --only firestore --project demo-security "echo Firestore rules loaded"
 
       - name: Run ban permission regression tests
         run: npm test
