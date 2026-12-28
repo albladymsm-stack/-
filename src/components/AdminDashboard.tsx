@@ -1528,6 +1528,41 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     showToast(language === 'ar' ? 'تم حذف الكود المخصص' : 'Custom snippet deleted', 'info');
   };
 
+  const grantAdmin = async (targetUser: UserProfile) => {
+    if (!isFounderEmail(user?.email)) {
+      showToast(language === "ar" ? "المؤسس فقط يستطيع منح صلاحية الأدمن." : "Only the Founder can grant admin access.", "error");
+      return;
+    }
+    if (!targetUser.uid || targetUser.uid.startsWith("__") || isPermanentAdminEmail(targetUser.email)) {
+      showToast(language === "ar" ? "لا يمكن تغيير صلاحية هذا الحساب." : "This account cannot be changed.", "error");
+      return;
+    }
+    const alreadyGranted = authorizedAdmins.some((admin) =>
+      admin.id === targetUser.uid ||
+      String(admin.email || "").trim().toLowerCase() === String(targetUser.email || "").trim().toLowerCase()
+    );
+    if (alreadyGranted) {
+      showToast(language === "ar" ? "هذا المستخدم لديه صلاحية أدمن بالفعل." : "This user is already an admin.", "info");
+      return;
+    }
+
+    setProcessingId(targetUser.uid);
+    try {
+      await setDoc(doc(db, "admins", targetUser.uid), {
+        email: String(targetUser.email || "").trim().toLowerCase(),
+        role: "admin",
+        createdAt: serverTimestamp(),
+        grantedAt: serverTimestamp(),
+      });
+      showToast(language === "ar" ? "تم منح صلاحية الأدمن بنجاح." : "Admin access granted.", "success");
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, "admins");
+      showToast(language === "ar" ? "تعذر منح صلاحية الأدمن." : "Could not grant admin access.", "error");
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   const revokeAdmin = async (adminId: string, adminEmail?: string) => {
     if (!isFounderEmail(user?.email)) {
       showToast(language === 'ar' ? 'عذراً، المؤسس فقط يمكنه سحب الصلاحيات' : 'Only the Founder can revoke admin access', 'error');
@@ -3952,6 +3987,18 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                </div>
 
                                <div className="flex flex-col items-end justify-center lg:w-auto shrink-0 gap-1.5">
+                                  {isFounderEmail(user?.email) &&
+                                    !isPendingAccount &&
+                                    !isPermanentAdminEmail(targetUser.email) &&
+                                    !authorizedAdmins.some((admin) => admin.id === targetUser.uid) && (
+                                      <button
+                                        onClick={() => void grantAdmin(targetUser)}
+                                        disabled={processingId === targetUser.uid}
+                                        className="px-3 py-2 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-[11px] font-black hover:bg-indigo-500/25 disabled:opacity-50"
+                                      >
+                                        {language === "ar" ? "منح صلاحية أدمن" : "Grant Admin"}
+                                      </button>
+                                    )}
                                   {isPendingAccount ? (
                                     <span className={`${sizeClass(RESPONSIVE_SIZES.adminPanel.badgeMobile, RESPONSIVE_SIZES.adminPanel.badgeDesktop)} bg-white/5 border border-white/10 text-white/50 font-bold flex items-center gap-1.5`}>
                                       <ShieldCheck size={12} className={roleInfo.roleKey === 'founder' ? 'text-indigo-400' : 'text-amber-400'} />
