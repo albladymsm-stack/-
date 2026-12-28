@@ -362,11 +362,11 @@ service cloud.firestore {
 
     // -- Collection: Settings --
     match /settings/{settingId} {
-      allow read: if isAdmin() || (settingId == 'site' && !('adminCode' in resource.data));
+      allow read: if isAdmin() || (settingId == 'site' && !resource.data.keys().hasAny(['adminCode', 'smtpPassword', 'smtpPass', 'emailPassword', 'gmailPassword', 'apiKey', 'geminiApiKey', 'telegramBotToken', 'botToken', 'BOT_ADMIN_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'SESSION_SECRET', 'FIREBASE_SERVICE_ACCOUNT_JSON']));
       allow write: if isAdmin() && isValidSetting(incoming());
       
       function isValidSetting(data) {
-        return !('adminCode' in data) &&
+        return !data.keys().hasAny(['adminCode', 'smtpPassword', 'smtpPass', 'emailPassword', 'gmailPassword', 'apiKey', 'geminiApiKey', 'telegramBotToken', 'botToken', 'BOT_ADMIN_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'SESSION_SECRET', 'FIREBASE_SERVICE_ACCOUNT_JSON']) &&
                (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 100)) &&
                (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
                (!('snapchat' in data) || (data.snapchat is string && data.snapchat.size() <= 500)) &&
