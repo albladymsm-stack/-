@@ -31,10 +31,10 @@ jobs:
           node-version: 22
           cache: npm
 
-      # The current branch's lockfile is out of sync with package.json.
-      # Use npm install temporarily so CI can reach tests; regenerate and commit
-      # package-lock.json before considering this PR ready to merge.
-      - name: Install dependencies
+      # npm install regenerates the lockfile in the runner because the branch
+      # currently contains a stale lockfile. The generated file is uploaded
+      # for review; it is not pushed or merged automatically.
+      - name: Install dependencies and refresh lockfile
         run: npm install --no-audit --no-fund
 
       - name: Run ban permission regression tests
@@ -45,3 +45,11 @@ jobs:
 
       - name: Build project
         run: npm run build
+
+      - name: Upload refreshed lockfile for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: refreshed-package-lock
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 3
