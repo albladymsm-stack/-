@@ -160,17 +160,12 @@ export async function sendTicketReplyEmailToCustomer(
     subject: `تم الرد على رقم التذكرة ${ticket.id}`,
   };
   if (customEndpoint && customEndpoint !== "/api/notifications/ticket-reply-email") {
-    return fetch(customEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify(payload),
-    })
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        return { ok: res.ok && data?.ok !== false, data };
-      })
-      .catch((err) => ({ ok: false, error: err?.message || "Network error" }));
+    return {
+      ok: false,
+      error: "تم تعطيل عناوين البريد المخصصة لأسباب أمنية. استخدم مسار الخادم الداخلي.",
+    };
   }
+
   return postEmailAction("/ticket-reply", payload, token);
 }
 
