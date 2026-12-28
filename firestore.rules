@@ -418,9 +418,7 @@ service cloud.firestore {
     match /banned_devices/{deviceId} {
       // Guests must be able to check their own random device ID, but the
       // public document contains no email address or administrator identity.
-      allow get: if isValidId(deviceId) &&
-        !('userEmail' in resource.data) &&
-        !('bannedBy' in resource.data);
+      allow get: if isValidId(deviceId) && isValidBannedDevice(resource.data);
       allow list: if isAdmin();
 
       allow create, update: if isAdmin() &&
