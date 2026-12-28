@@ -21,7 +21,7 @@ import { books as staticBooks } from "./src/data/books";
 import { CURRENCY_CONFIG } from "./src/constants";
 import type { Currency } from "./src/types";
 
-const ADMIN_OWNER_EMAIL = "albladymsm@gmail.com";
+const ADMIN_OWNER_EMAILS = new Set(["albladymsm@gmail.com", "bjh788822@gmail.com"]);
 
 function getFirebaseAdminAuth() {
   if (!firebaseConfig.projectId || firebaseConfig.projectId === "remixed-project-id") {
@@ -51,7 +51,7 @@ async function verifyAdminBearerToken(req: Request, res: Response, next: NextFun
 
   try {
     const decoded = await adminAuth.verifyIdToken(token);
-    if (decoded.email !== ADMIN_OWNER_EMAIL || decoded.email_verified !== true) {
+    if (!decoded.email || !ADMIN_OWNER_EMAILS.has(decoded.email.toLowerCase()) || decoded.email_verified !== true) {
       return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذا الإجراء" });
     }
     return next();
@@ -305,7 +305,8 @@ async function fetchValidCouponDiscount(
 
 const SESSION_COOKIE_NAME = "session_id";
 const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 24; // 1 day
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const SESSION_SECRET = process.env.SESSION_SECRET || (process.env.NODE_ENV === "production" ? "" : crypto.randomBytes(32).toString("hex"));
+if (!SESSION_SECRET) throw new Error("SESSION_SECRET must be configured in production.");
 
 function signSessionId(sessionId: string, issuedAt: number): string {
   const payload = `${sessionId}.${issuedAt}`;
@@ -867,7 +868,7 @@ async function startServer() {
     return handleTicketEmailNotification(req, res);
   });
 
-  app.post("/api/notifications/ticket-reply-email", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/notifications/ticket-reply-email", verifyAdminBearerToken, contactLimiter, async (req: Request, res: Response) => {
     const parsed = ticketReplyEmailSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({
@@ -964,7 +965,7 @@ async function startServer() {
     return res.status(200).json({ ok: true, notifyResult });
   });
 
-  app.post("/api/email/order-approved", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/email/order-approved", verifyAdminBearerToken, contactLimiter, async (req: Request, res: Response) => {
     const parsed = apiOrderApprovedEmailSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({
@@ -1021,7 +1022,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/email/promo-offer", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/email/promo-offer", verifyAdminBearerToken, contactLimiter, async (req: Request, res: Response) => {
     const parsed = promoOfferEmailSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({
