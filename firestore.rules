@@ -408,28 +408,34 @@ service cloud.firestore {
 
     // -- Collection: Banned Devices --
     match /banned_devices/{deviceId} {
-      allow get: if isValidId(deviceId);
+      // Guests must be able to check their own random device ID, but the
+      // public document contains no email address or administrator identity.
+      allow get: if isValidId(deviceId) &&
+        !('userEmail' in resource.data) &&
+        !('bannedBy' in resource.data);
       allow list: if isAdmin();
 
       allow create, update: if isAdmin() &&
         isValidId(deviceId) &&
         isValidBannedDevice(incoming()) &&
-        !(incoming().get('userEmail', '').lower() == 'albladymsm@gmail.com') &&
-        !(incoming().get('userEmail', '').lower() == 'bjh788822@gmail.com' && !isFounder());
+        exists(/databases/$(database)/documents/users/$(incoming().userId)) &&
+        get(/databases/$(database)/documents/users/$(incoming().userId)).data.email.lower() != 'albladymsm@gmail.com' &&
+        (get(/databases/$(database)/documents/users/$(incoming().userId)).data.email.lower() != 'bjh788822@gmail.com' || isFounder());
 
       allow delete: if isAdmin() &&
         isValidId(deviceId) &&
-        !(existing().get('userEmail', '').lower() == 'bjh788822@gmail.com' && !isFounder());
+        exists(/databases/$(database)/documents/users/$(existing().userId)) &&
+        get(/databases/$(database)/documents/users/$(existing().userId)).data.email.lower() != 'albladymsm@gmail.com' &&
+        (get(/databases/$(database)/documents/users/$(existing().userId)).data.email.lower() != 'bjh788822@gmail.com' || isFounder());
 
       function isValidBannedDevice(data) {
-        return data.keys().hasAll(['deviceId', 'banned', 'bannedAt']) &&
+        return data.keys().hasAll(['deviceId', 'userId', 'banned', 'bannedAt']) &&
+               data.keys().hasOnly(['deviceId', 'userId', 'banned', 'bannedAt']) &&
                data.deviceId == deviceId &&
                isValidId(data.deviceId) &&
+               data.userId is string && data.userId.size() <= 128 &&
                data.banned is bool &&
-               data.bannedAt is string && data.bannedAt.size() <= 64 &&
-               (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
-               (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 200)) &&
-               (!('bannedBy' in data) || (data.bannedBy is string && data.bannedBy.size() <= 200));
+               data.bannedAt is string && data.bannedAt.size() <= 64;
       }
     }
   }
