@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   site-checks:
@@ -37,6 +37,18 @@ jobs:
       - name: Install dependencies and refresh lockfile
         run: npm install --no-audit --no-fund
 
+      - name: Commit refreshed lockfile on the security branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/security/hardening-review'
+        run: |
+          git add package-lock.json
+          if git diff --cached --quiet; then
+            echo "Lockfile is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: synchronize package lockfile"
+          git push
       - name: Verify refreshed lockfile with npm ci
         run: npm ci --no-audit --no-fund
 
