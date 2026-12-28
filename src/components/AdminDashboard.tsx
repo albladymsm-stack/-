@@ -498,7 +498,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   };
 
   useEffect(() => {
-    if (!isOpen || !isAuthorizedAdmin) return;
+    if (!isOpen) return;
     const migrateLegacyDeviceBanRecords = async () => {
       const snapshot = await getDocs(collection(db, "banned_devices"));
       await Promise.all(snapshot.docs.map((deviceDoc) => {
@@ -513,7 +513,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     void migrateLegacyDeviceBanRecords().catch((error) => {
       console.error("Legacy device-ban metadata migration failed:", error);
     });
-  }, [isOpen, isAuthorizedAdmin]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
