@@ -72,21 +72,22 @@ async function verifyAdminBearerToken(req: Request, res: Response, next: NextFun
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     const normalizedEmail = String(decoded.email || "").toLowerCase();
-    if (!normalizedEmail || !ADMIN_OWNER_EMAILS.has(normalizedEmail) || decoded.email_verified !== true) {
-      return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذا الإجراء" });
+    if (!normalizedEmail || decoded.email_verified !== true) {
+      return res.status(403).json({ error: "يجب استخدام بريد إلكتروني موثّق." });
     }
 
-    // The primary manager remains an administrator unless the founder has
-    // explicitly banned the manager account or its registered device/email.
-    if (normalizedEmail === "bjh788822@gmail.com") {
-      const projectId = firebaseConfig.projectId;
-      const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+    const isFounderAccount = normalizedEmail === "albladymsm@gmail.com";
+    const isPrimaryManager = normalizedEmail === "bjh788822@gmail.com";
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+
+    if (!isFounderAccount) {
       const userUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(decoded.uid)}`;
       const userResponse = await fetch(userUrl, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (userResponse.status !== 404 && !userResponse.ok) {
-        return res.status(503).json({ error: "تعذر التحقق من حالة صلاحية المدير" });
+        return res.status(503).json({ error: "تعذر التحقق من حالة صلاحية الحساب" });
       }
       if (userResponse.ok) {
         const userDocument = await userResponse.json() as {
@@ -98,8 +99,28 @@ async function verifyAdminBearerToken(req: Request, res: Response, next: NextFun
           userFields.emailBanned?.booleanValue === true ||
           userFields.deviceBanned?.booleanValue === true
         ) {
-          return res.status(403).json({ error: "تم تعليق صلاحية المدير من قبل المؤسس" });
+          return res.status(403).json({ error: "تم تعليق صلاحية الإدارة لهذا الحساب" });
         }
+      }
+    }
+
+    if (!isFounderAccount && !isPrimaryManager) {
+      const adminUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/admins/${encodeURIComponent(decoded.uid)}`;
+      const adminResponse = await fetch(adminUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!adminResponse.ok) {
+        return res.status(403).json({ error: "هذا الحساب لا يملك صلاحية الإدارة" });
+      }
+      const adminDocument = await adminResponse.json() as {
+        fields?: Record<string, { stringValue?: string }>;
+      };
+      const adminFields = adminDocument.fields || {};
+      if (
+        adminFields.role?.stringValue !== "admin" ||
+        String(adminFields.email?.stringValue || "").toLowerCase() !== normalizedEmail
+      ) {
+        return res.status(403).json({ error: "وثيقة صلاحية الإدارة غير صالحة" });
       }
     }
     return next();
