@@ -236,9 +236,12 @@ service cloud.firestore {
       // Only the verified founder can grant or revoke additional administrator access.
       // The founder and primary manager are protected by the email allowlist above.
       allow create: if isFounder() && userId != request.auth.uid &&
-        incoming().keys().hasOnly(['email', 'role', 'createdAt']) &&
+        incoming().keys().hasOnly(['email', 'role', 'createdAt', 'grantedAt']) &&
+        incoming().keys().hasAll(['email', 'role', 'createdAt', 'grantedAt']) &&
         incoming().email is string && incoming().email.size() <= 200 &&
-        incoming().role == 'admin';
+        incoming().role == 'admin' &&
+        incoming().createdAt == request.time &&
+        incoming().grantedAt == request.time;
       allow update, delete: if isFounder() && userId != request.auth.uid &&
         (!exists(/databases/$(database)/documents/users/$(userId)) ||
           !(get(/databases/$(database)/documents/users/$(userId)).data.email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']));
