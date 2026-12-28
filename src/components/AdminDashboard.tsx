@@ -600,9 +600,9 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
     // Listen to settings
     const settingsRef = doc(db, "settings", "site");
-    const unsubscribeSettings = onSnapshot(settingsRef, (doc) => {
-      if (doc.exists()) {
-        const data = doc.data();
+    const unsubscribeSettings = onSnapshot(settingsRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
         if (Object.prototype.hasOwnProperty.call(data, "adminCode")) {
           void updateDoc(doc(db, "settings", "site"), {
             adminCode: deleteField(),
