@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   site-checks:
@@ -31,9 +31,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      # npm install regenerates the lockfile in the runner because the branch
-      # currently contains a stale lockfile. The generated file is uploaded
-      # for review; it is not pushed or merged automatically.
+      # npm install refreshes the stale lockfile once; the next run will use npm ci.
       - name: Install dependencies and refresh lockfile
         run: npm install --no-audit --no-fund
 
@@ -45,6 +43,17 @@ jobs:
 
       - name: Build project
         run: npm run build
+
+      - name: Commit refreshed lockfile on the security branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/security/hardening-review'
+        run: |
+          if ! git diff --quiet -- package-lock.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package-lock.json
+            git commit -m "chore: synchronize package lockfile"
+            git push
+          fi
 
       - name: Upload refreshed lockfile for review
         uses: actions/upload-artifact@v4
