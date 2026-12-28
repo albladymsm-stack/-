@@ -356,7 +356,8 @@ service cloud.firestore {
       allow write: if isAdmin() && isValidSetting(incoming());
       
       function isValidSetting(data) {
-        return (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 100)) &&
+        return !('adminCode' in data) &&
+               (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 100)) &&
                (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
                (!('snapchat' in data) || (data.snapchat is string && data.snapchat.size() <= 500)) &&
                (!('instagram' in data) || (data.instagram is string && data.instagram.size() <= 500)) &&
