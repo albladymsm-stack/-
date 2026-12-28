@@ -2,27 +2,7 @@ export const FOUNDER_EMAIL = "albladymsm@gmail.com";
 export const MANAGER_EMAIL = "bjh788822@gmail.com";
 
 export const SESSION_PROMOTED_KEY = "session_promoted_admin";
-export const PROMOTED_ADMINS_LIST_KEY = "promoted_admins_list";
-export const ADMIN_ALERTS_KEY = "admin_promotion_alerts";
 export const CUSTOM_CODE_SNIPPETS_KEY = "custom_site_code_snippets";
-
-export interface PromotedAdminEntry {
-  id: string;
-  email: string;
-  name: string;
-  promotedAt: string;
-  isSessionOnly: boolean;
-  isPermanent: boolean;
-}
-
-export interface AdminPromotionAlert {
-  id: string;
-  targetEmails: string[];
-  promotedEmail?: string;
-  message: string;
-  createdAt: string;
-  readBy: string[];
-}
 
 export interface CodeValidationResult {
   valid: boolean;
@@ -58,22 +38,6 @@ export function isPermanentAdmin(email?: string | null): boolean {
   return isFounder(email) || isManager(email);
 }
 
-export function getSessionPromotedAdmin(): PromotedAdminEntry | null {
-  try {
-    const raw = sessionStorage.getItem(SESSION_PROMOTED_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as PromotedAdminEntry) : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * عند تسجيل الخروج:
- * - إزالة صلاحية الأدمن المؤقتة لأي شخص عادي وإخفاء لوحة التحكم
- * - الإبقاء الدائم على المؤسس والمدير فقط عند دخولهم بحساباتهم
- */
 export function handleLogoutCleanup<T extends { email?: string | null; isAdmin?: boolean; role?: string }>(
   setCurrentUser?: ((updater: (prev: T) => T) => void) | null,
   setShowAdminPanel?: ((show: boolean) => void) | null
@@ -110,109 +74,6 @@ export function handleLogoutCleanup<T extends { email?: string | null; isAdmin?:
 /**
  * قراءة قائمة الأدمن المؤقتين لإظهارهم في لوحة التحكم -> الأدمن
  */
-export function getPromotedAdminsList(): PromotedAdminEntry[] {
-  try {
-    const raw = localStorage.getItem(PROMOTED_ADMINS_LIST_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * حذف أدمن مترقٍّ بالرمز (مسموح للمؤسس، ولا يمكن حذف المؤسس أو المدير)
- */
-export function removePromotedAdmin({
-  actorEmail,
-  targetEmail,
-  targetId,
-}: {
-  actorEmail?: string | null;
-  targetEmail?: string | null;
-  targetId?: string | null;
-}): { ok: boolean; list?: PromotedAdminEntry[]; message: string } {
-  if (!isFounder(actorEmail)) {
-    return { ok: false, message: "المؤسس فقط يمتلك صلاحية حذف الأدمن." };
-  }
-
-  if (isPermanentAdmin(targetEmail)) {
-    return {
-      ok: false,
-      message: "لا يمكن حذف صلاحية الأدمن الدائمة للمؤسس أو المدير.",
-    };
-  }
-
-  const target = normEmail(targetEmail);
-  const currentList = getPromotedAdminsList();
-  const updated = currentList.filter((item) => {
-    if (targetId && item.id === targetId) return false;
-    if (target && normEmail(item.email) === target) return false;
-    return true;
-  });
-
-  try {
-    localStorage.setItem(PROMOTED_ADMINS_LIST_KEY, JSON.stringify(updated));
-    const sessionItem = sessionStorage.getItem(SESSION_PROMOTED_KEY);
-    if (sessionItem) {
-      const parsedSession = JSON.parse(sessionItem);
-      if (
-        (target && normEmail(parsedSession.email) === target) ||
-        (targetId && parsedSession.id === targetId)
-      ) {
-        sessionStorage.removeItem(SESSION_PROMOTED_KEY);
-        sessionStorage.removeItem("admin_authorized");
-      }
-    }
-  } catch (err) {
-    console.error("تعذر حذف الأدمن:", err);
-  }
-
-  return { ok: true, list: updated, message: "تمت إزالة صلاحية الأدمن بنجاح." };
-}
-
-export function getAdminPromotionAlerts(): AdminPromotionAlert[] {
-  try {
-    const raw = localStorage.getItem(ADMIN_ALERTS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function markAdminAlertRead(alertId: string, readerEmail?: string | null): AdminPromotionAlert[] {
-  const reader = normEmail(readerEmail);
-  const alerts = getAdminPromotionAlerts();
-  const next = alerts.map((a) =>
-    a.id === alertId && reader && !(a.readBy || []).includes(reader)
-      ? { ...a, readBy: [...(a.readBy || []), reader] }
-      : a
-  );
-  try {
-    localStorage.setItem(ADMIN_ALERTS_KEY, JSON.stringify(next));
-  } catch {
-    // ignore
-  }
-  return next;
-}
-
-export function markAllAdminAlertsRead(readerEmail?: string | null): AdminPromotionAlert[] {
-  const reader = normEmail(readerEmail);
-  const alerts = getAdminPromotionAlerts();
-  const next = alerts.map((a) =>
-    reader && !(a.readBy || []).includes(reader)
-      ? { ...a, readBy: [...(a.readBy || []), reader] }
-      : a
-  );
-  try {
-    localStorage.setItem(ADMIN_ALERTS_KEY, JSON.stringify(next));
-  } catch {
-    // ignore
-  }
-  return next;
-}
-
 const VALID_CODE_SUCCESS_MESSAGE = "الكود سليم ولا توجد أخطاء برمجية";
 
 /**
