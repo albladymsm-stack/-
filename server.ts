@@ -728,6 +728,22 @@ async function startServer() {
     message: { error: "تم تجاوز الحد المسموح للإرسال، يرجى المحاولة لاحقاً." },
   });
 
+  const couponLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "تم تجاوز عدد محاولات التحقق من الكوبون." },
+  });
+
+  const receiptLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "تم تجاوز عدد محاولات فحص الإيصال. حاول لاحقاً." },
+  });
+
   // 3. Strict 10kb JSON body limit globally; allow up to 10mb only on base64 receipt verification
   const defaultJsonParser = express.json({ limit: "10kb" });
   const receiptJsonParser = express.json({ limit: "10mb" });
@@ -807,7 +823,7 @@ async function startServer() {
     return res.status(200).json({ ok: true });
   });
 
-  app.post("/api/gemini/verify-receipt", requireGoogleAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/gemini/verify-receipt", receiptLimiter, requireGoogleAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const parsed = verifyReceiptSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -886,7 +902,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/coupons/validate", requireGoogleAuth, contactLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  app.post("/api/coupons/validate", couponLimiter, requireGoogleAuth, async (req: AuthenticatedRequest, res: Response) => {
     const parsed = couponValidationSchema.safeParse(req.body ?? {});
     if (!parsed.success || !req.verifiedUser || !req.bearerToken) {
       return res.status(400).json({ ok: false, error: "بيانات الكوبون غير صالحة." });
