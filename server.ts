@@ -974,11 +974,34 @@ async function startServer() {
         const usageLimit = typeof coupon.usageLimit === "number" ? coupon.usageLimit : 0;
         const usageCount = typeof coupon.usageCount === "number" ? coupon.usageCount : 0;
         const usedBy = Array.isArray(coupon.usedBy) ? coupon.usedBy : [];
+        const couponType = coupon.type === "percentage" ? "percentage" : coupon.type === "fixed" ? "fixed" : null;
+        const couponValue = typeof coupon.value === "number" ? coupon.value : 0;
+        const subtotal = typeof freshOrder.subtotal === "number" ? freshOrder.subtotal : NaN;
+        const recordedDiscount = typeof freshOrder.discountAmount === "number" ? freshOrder.discountAmount : NaN;
+        const expectedDiscount = couponType === "percentage"
+          ? Math.min(subtotal, (subtotal * couponValue) / 100)
+          : couponType === "fixed" ? Math.min(subtotal, couponValue) : NaN;
         if (coupon.active !== true ||
+            !couponType || !Number.isFinite(couponValue) || couponValue <= 0 ||
+            !Number.isFinite(subtotal) || subtotal <= 0 ||
+            !Number.isFinite(recordedDiscount) || recordedDiscount <= 0 ||
+            Math.abs(recordedDiscount - expectedDiscount) > 0.02 ||
             (expiryDate && Number.isFinite(expiryDate.getTime()) && expiryDate < new Date(now.setHours(0, 0, 0, 0))) ||
             (usageLimit > 0 && usageCount >= usageLimit) ||
             usedBy.includes(req.verifiedUser!.uid)) {
           throw new Error("COUPON_NO_LONGER_AVAILABLE");
+        }
+
+        const audience = typeof coupon.audience === "string" ? coupon.audience : "all_users";
+        if (audience === "first_order" || audience === "new_users") {
+          const userOrders = await transaction.get(
+            adminDb.collection("orders").where("userId", "==", req.verifiedUser!.uid)
+          );
+          const hasEarlierOrder = userOrders.docs.some((candidate) =>
+            candidate.id !== orderRef.id &&
+            !["rejected", "ai_rejected"].includes(String(candidate.data().status))
+          );
+          if (hasEarlierOrder) throw new Error("COUPON_NO_LONGER_AVAILABLE");
         }
 
         transaction.update(couponRef, {
