@@ -169,45 +169,14 @@ export default function App() {
 
   useEffect(() => {
     if (loading) return;
-
-    if (!user) {
-      wasFirestoreAdminRef.current = false;
-      setIsAuthorizedAdmin(false);
-      return;
-    }
-
-    if (isFounderEmail(user.email)) {
-      wasFirestoreAdminRef.current = true;
-      setIsAuthorizedAdmin(true);
-      return;
-    }
-
-    if (isPermanentAdminEmail(user.email) && !isBanned && !localSiteBanned) {
-      wasFirestoreAdminRef.current = true;
-      setIsAuthorizedAdmin(true);
-      return;
-    }
-
-    const adminRef = doc(db, "admins", user.uid);
-    const unsubscribe = onSnapshot(adminRef, (docSnap) => {
-      const grantData = docSnap.exists() ? docSnap.data() : null;
-      const granted = Boolean(
-        grantData?.role === "admin" &&
-        String(grantData?.email || "").trim().toLowerCase() === String(user.email || "").trim().toLowerCase() &&
-        !isBanned &&
-        !localSiteBanned
-      );
-      wasFirestoreAdminRef.current = granted;
-      setIsAuthorizedAdmin(granted);
-      if (!granted) setIsAdminOpen(false);
-    }, (error) => {
-      console.error("Admin permission check failed:", error);
-      wasFirestoreAdminRef.current = false;
-      setIsAuthorizedAdmin(false);
-    });
-
-    return () => unsubscribe();
-  }, [user, loading, isBanned, localSiteBanned]);
+    // Only the two verified permanent accounts may ever access the admin dashboard.
+    // Legacy temporary-admin documents and browser/session flags are intentionally ignored.
+    const allowed = isPermanentAdminEmail(user?.email) &&
+      (isFounderEmail(user?.email) || (!isBanned && !localSiteBanned));
+    wasFirestoreAdminRef.current = allowed;
+    setIsAuthorizedAdmin(allowed);
+    if (!allowed) setIsAdminOpen(false);
+  }, [user?.email, loading, isBanned, localSiteBanned]);
 
   useEffect(() => {
     const settingsRef = doc(db, "settings", "site");
