@@ -526,14 +526,23 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, a
         return;
       }
 
-      // Increment coupon usage count & mark current user in usedBy (single-use per user)
+      // Redeem coupon usage on the server in an atomic transaction.
       if (appliedCoupon) {
-        const couponRef = doc(db, "coupons", appliedCoupon.id);
-        await updateDoc(couponRef, {
-          usageCount: increment(1),
-          usedBy: arrayUnion(user.uid),
-          updatedAt: serverTimestamp(),
+        const redeemToken = await user.getIdToken();
+        const redeemResponse = await fetch("/api/coupons/redeem", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${redeemToken}`,
+          },
+          body: JSON.stringify({ orderId: createdOrderId }),
         });
+        const redeemResult = await redeemResponse.json().catch(() => ({}));
+        if (!redeemResponse.ok || redeemResult?.redeemed !== true) {
+          setStep("details");
+          showToast(redeemResult?.error || "تعذر تسجيل استخدام الكوبون. تواصل مع الدعم قبل إعادة الطلب.", "error");
+          return;
+        }
       }
 
       // Clear cart on success
