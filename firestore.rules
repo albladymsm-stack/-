@@ -246,7 +246,7 @@ service cloud.firestore {
         incoming().keys().hasOnly(['email', 'role', 'createdAt', 'grantedAt']) &&
         incoming().keys().hasAll(['email', 'role', 'createdAt', 'grantedAt']) &&
         incoming().email is string && incoming().email.size() <= 200 &&
-        incoming().email.lower() not in ['albladymsm@gmail.com', 'bjh788822@gmail.com'] &&
+        !(incoming().email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']) &&
         exists(/databases/$(database)/documents/users/$(userId)) &&
         get(/databases/$(database)/documents/users/$(userId)).data.email.lower() == incoming().email.lower() &&
         incoming().role == 'admin' &&
