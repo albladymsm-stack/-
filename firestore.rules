@@ -351,11 +351,11 @@ service cloud.firestore {
 
     // -- Collection: Settings --
     match /settings/{settingId} {
-      allow read: if isAdmin() || (settingId == 'site' && !resource.data.keys().hasAny(['adminCode', 'smtpPassword', 'smtpPass', 'smtpUser', 'smtpUsername', 'emailPassword', 'emailUser', 'gmailPassword', 'apiKey', 'geminiApiKey', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'telegramBotToken', 'TELEGRAM_BOT_TOKEN', 'botToken', 'BOT_ADMIN_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'SESSION_SECRET', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'serviceAccountJson', 'privateKey', 'private_key']));
+      allow read: if isAdmin() || (settingId == 'site' && !resource.data.keys().hasAny(['email', 'adminCode', 'smtpPassword', 'smtpPass', 'smtpUser', 'smtpUsername', 'emailPassword', 'emailUser', 'gmailPassword', 'apiKey', 'geminiApiKey', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'telegramBotToken', 'TELEGRAM_BOT_TOKEN', 'botToken', 'BOT_ADMIN_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'SESSION_SECRET', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'serviceAccountJson', 'privateKey', 'private_key']));
       allow write: if isAdmin() && isValidSetting(incoming());
       
       function isValidSetting(data) {
-        return !data.keys().hasAny(['adminCode', 'smtpPassword', 'smtpPass', 'smtpUser', 'smtpUsername', 'emailPassword', 'emailUser', 'gmailPassword', 'apiKey', 'geminiApiKey', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'telegramBotToken', 'TELEGRAM_BOT_TOKEN', 'botToken', 'BOT_ADMIN_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'SESSION_SECRET', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'serviceAccountJson', 'privateKey', 'private_key']) &&
+        return !data.keys().hasAny(['email', 'adminCode', 'smtpPassword', 'smtpPass', 'smtpUser', 'smtpUsername', 'emailPassword', 'emailUser', 'gmailPassword', 'apiKey', 'geminiApiKey', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'telegramBotToken', 'TELEGRAM_BOT_TOKEN', 'botToken', 'BOT_ADMIN_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'SESSION_SECRET', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'serviceAccountJson', 'privateKey', 'private_key']) &&
                (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 100)) &&
                (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
                (!('snapchat' in data) || (data.snapchat is string && data.snapchat.size() <= 500)) &&
