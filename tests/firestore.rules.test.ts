@@ -72,7 +72,7 @@ test("Firestore security rules enforce founder, manager, customer and coupon per
   }
 
   try {
-    await t.test("only the Founder can grant or revoke additional admins", async () => {
+    await t.test("additional administrator grants are denied; Founder may revoke legacy grants", async () => {
       await resetAndSeed();
       const founderDb = context("founder", FOUNDER);
       const managerDb = context("manager", MANAGER);
@@ -84,7 +84,7 @@ test("Firestore security rules enforce founder, manager, customer and coupon per
         grantedAt: serverTimestamp(),
       };
 
-      await assertSucceeds(setDoc(doc(founderDb, "admins/new-admin"), grant));
+      await assertFails(setDoc(doc(founderDb, "admins/new-admin"), grant));
       await assertFails(setDoc(doc(managerDb, "admins/other-admin"), grant));
       await assertFails(setDoc(doc(staffDb, "admins/third-admin"), grant));
       await assertFails(deleteDoc(doc(managerDb, "admins/staff")));
