@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { canGrantAdditionalAdmin, FOUNDER_EMAIL, MANAGER_EMAIL } from "./roleAndBanGuard";
 
-test("only the Founder can grant additional admin access", () => {
-  assert.equal(canGrantAdditionalAdmin(FOUNDER_EMAIL, "staff@example.com", "uid-staff"), true);
+test("additional administrator grants are disabled", () => {
+  assert.equal(canGrantAdditionalAdmin(FOUNDER_EMAIL, "staff@example.com", "uid-staff"), false);
   assert.equal(canGrantAdditionalAdmin(MANAGER_EMAIL, "staff@example.com", "uid-staff"), false);
   assert.equal(canGrantAdditionalAdmin("staff@example.com", "other@example.com", "uid-other"), false);
 });
