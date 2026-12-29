@@ -213,8 +213,6 @@ export function canGrantAdditionalAdmin(
   targetUid?: string | null,
   alreadyGranted = false
 ): boolean {
-  return isFounderEmail(actorEmail) &&
-    Boolean(targetUid && !targetUid.startsWith("__")) &&
-    !isPermanentAdminEmail(targetEmail) &&
-    !alreadyGranted;
+  // Additional administrator grants are disabled: only Founder and Manager are admins.
+  return false;
 }
