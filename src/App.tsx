@@ -134,7 +134,6 @@ export default function App() {
     const storedSocial = readStoredSocialLinks();
     return {
       whatsapp: "+966582066500",
-      email: "albladymsm@gmail.com",
       snapchat: storedSocial.snapchat,
       instagram: storedSocial.instagram,
       tiktok: storedSocial.tiktok,
