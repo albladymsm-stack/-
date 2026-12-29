@@ -143,7 +143,7 @@ test("Firestore security rules enforce founder, manager, customer and coupon per
         deviceId: "device-manager", userId: "manager", banned: true, bannedAt: "2026-12-29",
       }));
       await assertSucceeds(setDoc(doc(managerDb, "banned_devices/device-customer"), customerBan));
-      await assertSucceeds(setDoc(doc(staffDb, "banned_devices/device-customer-2"), {
+      await assertFails(setDoc(doc(staffDb, "banned_devices/device-customer-2"), {
         deviceId: "device-customer-2", userId: "customer", banned: true, bannedAt: "2026-12-29",
       }));
       await assertSucceeds(setDoc(doc(founderDb, "banned_devices/device-manager"), {
