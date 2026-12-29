@@ -40,10 +40,7 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Install dependencies and refresh lockfile
-        run: npm install --no-audit --no-fund
-
-      - name: Verify refreshed lockfile with npm ci
+      - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
 
       - name: Run Firestore rules and ban permission tests in Emulator
@@ -55,10 +52,3 @@ jobs:
       - name: Build project
         run: npm run build
 
-      - name: Upload refreshed lockfile for review
-        uses: actions/upload-artifact@v4
-        with:
-          name: refreshed-package-lock
-          path: package-lock.json
-          if-no-files-found: error
-          retention-days: 3
