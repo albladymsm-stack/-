@@ -222,7 +222,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     const storedSocial = readStoredSocialLinks();
     return {
       whatsapp: "+966582066500",
-      email: "albladymsm@gmail.com",
       snapchat: storedSocial.snapchat,
       instagram: storedSocial.instagram,
       tiktok: storedSocial.tiktok,
@@ -654,7 +653,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       if (docSnap.exists()) {
         const data = docSnap.data();
         const sensitiveSettingKeys = [
-          "adminCode", "smtpPassword", "smtpPass", "smtpUser", "smtpUsername",
+          "email", "adminCode", "smtpPassword", "smtpPass", "smtpUser", "smtpUsername",
           "emailPassword", "emailUser", "gmailPassword", "apiKey", "geminiApiKey",
           "GEMINI_API_KEY", "GOOGLE_API_KEY", "telegramBotToken", "TELEGRAM_BOT_TOKEN",
           "botToken", "BOT_ADMIN_API_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SESSION_SECRET",
@@ -689,7 +688,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         saveStoredSocialLinks(resolvedSocial, true);
         setSettings({
           whatsapp: data.whatsapp || "+966582066500",
-          email: data.email || "albladymsm@gmail.com",
           snapchat: resolvedSocial.snapchat,
           instagram: resolvedSocial.instagram,
           tiktok: resolvedSocial.tiktok,
