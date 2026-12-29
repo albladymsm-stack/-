@@ -9,6 +9,17 @@ const [host, portText] = (emulatorHost || "127.0.0.1:8080").split(":");
 const port = Number(portText);
 const rules = readFileSync(new URL("../firestore.rules", import.meta.url), "utf8");
 
+const memoryStorage = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: {
+    getItem: (key: string) => memoryStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => memoryStorage.set(key, value),
+    removeItem: (key: string) => memoryStorage.delete(key),
+    clear: () => memoryStorage.clear(),
+  },
+});
+
 const FOUNDER = "albladymsm@gmail.com";
 const MANAGER = "bjh788822@gmail.com";
 const STAFF = "staff@example.test";
