@@ -813,9 +813,13 @@ export default function App() {
                 <div className="flex items-center gap-1 md:gap-1.5">
                   <span
                     className="hidden lg:inline-block max-w-[140px] truncate text-[11px] font-bold text-emerald-300/90 px-2"
-                    title={user.email || user.displayName || ""}
+                    title={isPermanentAdminEmail(user.email)
+                      ? (isFounderEmail(user.email) ? (language === 'ar' ? 'المؤسس' : 'Founder') : (language === 'ar' ? 'المدير' : 'Manager'))
+                      : (user.displayName || user.email || "")}
                   >
-                    {user.displayName || user.email}
+                    {isPermanentAdminEmail(user.email)
+                      ? (isFounderEmail(user.email) ? (language === 'ar' ? 'المؤسس' : 'Founder') : (language === 'ar' ? 'المدير' : 'Manager'))
+                      : (user.displayName || user.email)}
                   </span>
                   {!isAuthorizedAdmin && (
                     <>
