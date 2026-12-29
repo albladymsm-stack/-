@@ -677,7 +677,11 @@ export default function App() {
             </p>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-2xl p-4 text-xs text-white/50 space-y-1">
-            <div className="font-bold text-white/80 truncate">{user?.email || (language === 'ar' ? 'جهاز محظور' : 'Banned Visitor')}</div>
+            <div className="font-bold text-white/80 truncate">{isPermanentAdminEmail(user?.email)
+              ? (isFounderEmail(user?.email)
+                ? (language === 'ar' ? 'المؤسس' : 'Founder')
+                : (language === 'ar' ? 'المدير' : 'Manager'))
+              : (user?.email || (language === 'ar' ? 'جهاز محظور' : 'Banned Visitor'))}</div>
             {profile?.bannedAt && (
               <div>
                 {language === 'ar' ? 'تاريخ الحظر: ' : 'Banned on: '}
@@ -695,12 +699,7 @@ export default function App() {
                 {language === 'ar' ? 'تسجيل الخروج / التبديل لحساب آخر' : 'Sign Out / Switch Account'}
               </button>
             )}
-            <a
-              href={`mailto:${siteSettings.email}`}
-              className="w-full py-3 px-6 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/70 hover:text-white font-bold text-xs transition-all"
-            >
-              {language === 'ar' ? `التواصل مع الإدارة (${siteSettings.email})` : `Contact Support (${siteSettings.email})`}
-            </a>
+
           </div>
         </div>
       </div>
