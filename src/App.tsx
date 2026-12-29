@@ -170,12 +170,13 @@ export default function App() {
     if (loading) return;
     // Only the two verified permanent accounts may ever access the admin dashboard.
     // Legacy temporary-admin documents and browser/session flags are intentionally ignored.
-    const allowed = isPermanentAdminEmail(user?.email) &&
+    const allowed = user?.emailVerified === true &&
+      isPermanentAdminEmail(user?.email) &&
       (isFounderEmail(user?.email) || (!isBanned && !localSiteBanned));
     wasFirestoreAdminRef.current = allowed;
     setIsAuthorizedAdmin(allowed);
     if (!allowed) setIsAdminOpen(false);
-  }, [user?.email, loading, isBanned, localSiteBanned]);
+  }, [user?.email, user?.emailVerified, loading, isBanned, localSiteBanned]);
 
   useEffect(() => {
     const settingsRef = doc(db, "settings", "site");
