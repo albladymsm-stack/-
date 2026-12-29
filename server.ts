@@ -596,6 +596,10 @@ const couponValidationSchema = z.object({
   subtotal: z.number().finite().positive().max(1_000_000),
 });
 
+const couponRedeemSchema = z.object({
+  orderId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+});
+
 const verifyReceiptSchema = z.object({
   imageBase64: z
     .string()
@@ -920,6 +924,83 @@ async function startServer() {
     } catch (error) {
       console.error("Coupon validation endpoint failed:", error);
       return res.status(503).json({ ok: false, error: "تعذر التحقق الآمن من الكوبون حالياً." });
+    }
+  });
+
+  // Redeem a validated coupon on the server only. The order and coupon are
+  // updated in one transaction so usage limits cannot be raced by clients.
+  app.post("/api/coupons/redeem", couponLimiter, requireGoogleAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = couponRedeemSchema.safeParse(req.body ?? {});
+    if (!parsed.success || !req.verifiedUser) {
+      return res.status(400).json({ ok: false, error: "بيانات استهلاك الكوبون غير صالحة." });
+    }
+
+    const adminDb = getFirebaseAdminDb();
+    if (!adminDb) return res.status(503).json({ ok: false, error: "خدمة الكوبونات غير مهيأة." });
+
+    try {
+      const orderRef = adminDb.collection("orders").doc(parsed.data.orderId);
+      const orderSnapshot = await orderRef.get();
+      if (!orderSnapshot.exists) return res.status(404).json({ ok: false, error: "الطلب غير موجود." });
+      const order = orderSnapshot.data()!;
+      if (order.userId !== req.verifiedUser.uid) return res.status(403).json({ ok: false, error: "لا تملك صلاحية هذا الطلب." });
+      const normalizedCode = String(order.couponCode || "").trim().toUpperCase();
+      if (!normalizedCode) return res.status(400).json({ ok: false, error: "الطلب لا يحتوي على كوبون." });
+      if (!["pending", "pending_manual_review"].includes(String(order.status))) {
+        return res.status(409).json({ ok: false, error: "لا يمكن استهلاك كوبون لهذا الطلب." });
+      }
+
+      const couponQuery = await adminDb.collection("coupons").where("code", "==", normalizedCode).limit(1).get();
+      if (couponQuery.empty) return res.status(409).json({ ok: false, error: "الكوبون لم يعد متاحاً." });
+      const couponRef = couponQuery.docs[0].ref;
+
+      const result = await adminDb.runTransaction(async (transaction) => {
+        const [freshOrderSnapshot, couponSnapshot] = await Promise.all([
+          transaction.get(orderRef),
+          transaction.get(couponRef),
+        ]);
+        if (!freshOrderSnapshot.exists || !couponSnapshot.exists) throw new Error("COUPON_OR_ORDER_NOT_FOUND");
+        const freshOrder = freshOrderSnapshot.data()!;
+        const coupon = couponSnapshot.data()!;
+        if (freshOrder.userId !== req.verifiedUser!.uid ||
+            String(freshOrder.couponCode || "").trim().toUpperCase() !== normalizedCode ||
+            !["pending", "pending_manual_review"].includes(String(freshOrder.status))) {
+          throw new Error("ORDER_NOT_ELIGIBLE");
+        }
+        if (freshOrder.couponRedemptionCompleted === true) return { alreadyRedeemed: true };
+
+        const now = new Date();
+        const expiryDate = typeof coupon.expiryDate === "string" ? new Date(coupon.expiryDate) : null;
+        const usageLimit = typeof coupon.usageLimit === "number" ? coupon.usageLimit : 0;
+        const usageCount = typeof coupon.usageCount === "number" ? coupon.usageCount : 0;
+        const usedBy = Array.isArray(coupon.usedBy) ? coupon.usedBy : [];
+        if (coupon.active !== true ||
+            (expiryDate && Number.isFinite(expiryDate.getTime()) && expiryDate < new Date(now.setHours(0, 0, 0, 0))) ||
+            (usageLimit > 0 && usageCount >= usageLimit) ||
+            usedBy.includes(req.verifiedUser!.uid)) {
+          throw new Error("COUPON_NO_LONGER_AVAILABLE");
+        }
+
+        transaction.update(couponRef, {
+          usageCount: usageCount + 1,
+          usedBy: [...usedBy, req.verifiedUser!.uid],
+          updatedAt: new Date().toISOString(),
+        });
+        transaction.update(orderRef, {
+          couponRedemptionCompleted: true,
+          couponRedeemedAt: new Date().toISOString(),
+        });
+        return { alreadyRedeemed: false };
+      });
+
+      return res.status(200).json({ ok: true, redeemed: true, alreadyRedeemed: result.alreadyRedeemed });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const status = message === "ORDER_NOT_ELIGIBLE" ? 409 : message === "COUPON_NO_LONGER_AVAILABLE" ? 409 : message === "COUPON_OR_ORDER_NOT_FOUND" ? 404 : 503;
+      return res.status(status).json({
+        ok: false,
+        error: status === 409 ? "تعذر استهلاك الكوبون لهذا الطلب؛ تحقق من صلاحية الكوبون." : "تعذر تسجيل استخدام الكوبون بأمان.",
+      });
     }
   });
 
