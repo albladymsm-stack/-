@@ -59,11 +59,8 @@ jobs:
       - name: Verify refreshed lockfile with npm ci
         run: npm ci --no-audit --no-fund
 
-      - name: Validate Firestore security rules in Emulator
-        run: npx --yes firebase-tools@latest emulators:exec --only firestore --project demo-security "echo Firestore rules loaded"
-
-      - name: Run ban permission regression tests
-        run: npm test
+      - name: Run Firestore rules and ban permission tests in Emulator
+        run: npx --yes firebase-tools@latest emulators:exec --only firestore --project demo-security "npm test"
 
       - name: Type-check project
         run: npm run lint
