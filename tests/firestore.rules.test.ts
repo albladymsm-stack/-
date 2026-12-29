@@ -9,8 +9,8 @@ const [host, portText] = (emulatorHost || "127.0.0.1:8080").split(":");
 const port = Number(portText);
 const rules = readFileSync(new URL("../firestore.rules", import.meta.url), "utf8");
 
-const FOUNDER = "founder@example.test";
-const MANAGER = "manager@example.test";
+const FOUNDER = "albladymsm@gmail.com";
+const MANAGER = "bjh788822@gmail.com";
 const STAFF = "staff@example.test";
 
 test("Firestore security rules enforce founder, manager, customer and coupon permissions", { skip: !emulatorHost }, async (t) => {
