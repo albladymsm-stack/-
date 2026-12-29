@@ -50,6 +50,7 @@ test("Firestore security rules enforce founder, manager, customer and coupon per
       await setDoc(doc(db, "users/manager"), profile(MANAGER));
       await setDoc(doc(db, "users/staff"), profile(STAFF));
       await setDoc(doc(db, "users/customer"), profile("customer@example.test"));
+      await setDoc(doc(db, "users/new-admin"), profile("new-admin@example.test"));
       await setDoc(doc(db, "admins/staff"), {
         email: STAFF,
         role: "admin",
