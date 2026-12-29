@@ -44,14 +44,8 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isEmailAdmin() || (
-        isSignedIn() &&
-        request.auth.token.email_verified == true &&
-        isNotBanned() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'admin' &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('email', '').lower() == request.auth.token.email.lower()
-      );
+      // Admin access is strictly limited to the verified Founder and Manager emails.
+      return isEmailAdmin();
     }
 
     function isOrderOwner(userId) {
