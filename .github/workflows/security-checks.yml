@@ -1,0 +1,54 @@
+name: Security regression checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "server.ts"
+      - "server/**"
+      - "firestore.rules"
+      - "firebase.json"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - ".github/workflows/security-checks.yml"
+  push:
+    branches: ["security/hardening-review"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java for Firestore Emulator
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Firestore rules and ban permission tests in Emulator
+        run: npx --yes firebase-tools@latest emulators:exec --only firestore --project demo-security "npm test"
+
+      - name: Type-check project
+        run: npm run lint
+
+      - name: Build project
+        run: npm run build
+

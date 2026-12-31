@@ -44,7 +44,8 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isEmailAdmin() || (isSignedIn() && request.auth.token.email_verified == true && isNotBanned() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      // Admin access is strictly limited to the verified Founder and Manager emails.
+      return isEmailAdmin();
     }
 
     function isOrderOwner(userId) {
@@ -69,31 +70,34 @@ service cloud.firestore {
 
     // -- Collection: Users --
     match /users/{userId} {
-      allow get: if isOwner(userId) || isAdmin();
-      allow list: if isAdmin();
+      allow get: if isOwner(userId) || isFounder() || (isManager() && isNotBanned() && existing().email.lower() != 'albladymsm@gmail.com');
+      allow list: if isFounder() || (isManager() && isNotBanned() && resource.data.email.lower() != 'albladymsm@gmail.com');
       
       allow create: if isOwner(userId) && 
         isValidUser(incoming()) &&
+        request.auth.token.email != null &&
+        incoming().email.lower() == request.auth.token.email.lower() &&
         incoming().ownedBookIds.size() == 0 &&
         (!('isBanned' in incoming()) || incoming().isBanned == false) &&
         (!('emailBanned' in incoming()) || incoming().emailBanned == false) &&
         (!('deviceBanned' in incoming()) || incoming().deviceBanned == false) &&
-        (incoming().isAdmin == (incoming().email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']));
+        (incoming().isAdmin == (request.auth.token.email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com'] && request.auth.token.email_verified == true));
 
       allow update: if (isOwner(userId) || isAdmin()) && 
         isValidUser(incoming()) && (
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['ownedBookIds', 'isAdmin', 'isBanned', 'bannedAt', 'emailBanned', 'deviceBanned']) &&
+            !(incoming().diff(existing()).affectedKeys().hasAny(['isAdmin']) && !isFounder()) &&
+            !(existing().email.lower() == 'albladymsm@gmail.com' && !isFounder()) &&
             !((incoming().get('isBanned', false) == true || incoming().get('emailBanned', false) == true || incoming().get('deviceBanned', false) == true) && (userId == request.auth.uid || existing().email.lower() == 'albladymsm@gmail.com')) &&
             !(incoming().get('isAdmin', true) == false && existing().email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']) &&
             !(incoming().diff(existing()).affectedKeys().hasAny(['isBanned', 'bannedAt', 'emailBanned', 'deviceBanned']) && existing().email.lower() == 'bjh788822@gmail.com' && !isFounder())
           ) ||
           (isOwner(userId) && (isFounder() || (existing().get('isBanned', false) != true && existing().get('emailBanned', false) != true && existing().get('deviceBanned', false) != true)) && (
-            (incoming().diff(existing()).affectedKeys().hasOnly(['email'])) ||
             (incoming().diff(existing()).affectedKeys().hasOnly(['wishlist'])) ||
             (incoming().diff(existing()).affectedKeys().hasOnly(['deviceId'])) ||
-            (incoming().isAdmin == true && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isAdmin'])) ||
-            (!isFounder() && incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'bannedAt']) && incoming().isBanned == true)
+            (incoming().diff(existing()).affectedKeys().hasOnly(['deviceFingerprint'])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly(['deviceId', 'deviceFingerprint']))
           ))
         );
 
@@ -106,6 +110,7 @@ service cloud.firestore {
                (!('emailBanned' in data) || (data.emailBanned is bool)) &&
                (!('deviceBanned' in data) || (data.deviceBanned is bool)) &&
                (!('deviceId' in data) || (data.deviceId == null || (data.deviceId is string && data.deviceId.size() <= 128))) &&
+               (!('deviceFingerprint' in data) || (data.deviceFingerprint == null || (data.deviceFingerprint is string && data.deviceFingerprint.size() <= 128))) &&
                (!('bannedAt' in data) || (data.bannedAt == null || (data.bannedAt is string && data.bannedAt.size() <= 64)));
       }
 
@@ -123,14 +128,24 @@ service cloud.firestore {
 
     // -- Collection: Orders --
     match /orders/{orderId} {
-      allow get: if isOrderOwner(existing().userId);
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        isFounder() ||
+        (isManager() && isNotBanned() && existing().customerEmail.lower() != 'albladymsm@gmail.com')
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isFounder() ||
+        (isManager() && isNotBanned() && resource.data.customerEmail.lower() != 'albladymsm@gmail.com')
+      );
 
       allow create: if isSignedIn() && 
         isNotBanned() &&
         isValidOrder(incoming()) &&
         incoming().userId == request.auth.uid &&
-        incoming().status in ['pending', 'pending_manual_review', 'rejected', 'ai_rejected'] &&
+        request.auth.token.email != null &&
+        incoming().customerEmail.lower() == request.auth.token.email.lower() &&
+        incoming().status in ['pending', 'pending_manual_review', 'rejected'] &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -139,11 +154,13 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'isReviewed', 'notificationSent', 'approvedAt'])) ||
+          (isAdmin() &&
+            (isFounder() || existing().customerEmail.lower() != 'albladymsm@gmail.com') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'isReviewed', 'notificationSent', 'approvedAt'])) ||
           (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['downloadedBookIds', 'isReviewed', 'updatedAt']))
         );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && (isFounder() || existing().customerEmail.lower() != 'albladymsm@gmail.com');
 
       function isValidOrder(data) {
         return data.keys().hasAll(['userId', 'customerName', 'customerEmail', 'bookIds', 'total', 'currency', 'paymentMethod', 'status', 'createdAt', 'updatedAt']) &&
@@ -171,13 +188,13 @@ service cloud.firestore {
       }
     }
 
-    // -- Collection: Books --
+    // -- Collection: Books (Public Catalog Metadata Only — No Paid Download Links) --
     match /books/{bookId} {
       allow read, get, list: if true;
-      allow create: if isAdmin() && isValidId(bookId) && isValidBook(incoming());
-      allow update: if isAdmin() && isValidId(bookId) && (
-        incoming().diff(existing()).affectedKeys().hasOnly(['price', 'originalPrice', 'category', 'saleEndDate', 'fileUrl', 'openInBrowser', 'unlimitedAccess', 'updatedAt', 'title', 'author', 'description', 'coverImage', 'isLuxury'])
-      );
+      allow create: if isAdmin() && isValidId(bookId) && isValidBook(incoming()) && !('fileUrl' in incoming());
+      allow update: if isAdmin() && isValidId(bookId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['price', 'originalPrice', 'category', 'saleEndDate', 'fileUrl', 'openInBrowser', 'unlimitedAccess', 'updatedAt', 'title', 'author', 'description', 'coverImage', 'isLuxury']) &&
+        (!('fileUrl' in incoming().diff(existing()).affectedKeys()) || !('fileUrl' in incoming()));
       allow delete: if isAdmin() && isValidId(bookId);
       
       function isValidBook(data) {
@@ -186,12 +203,38 @@ service cloud.firestore {
                data.author is string && data.author.size() <= 100 &&
                data.price is number && data.price >= 0 &&
                data.description is string && data.description.size() <= 2000 &&
-               (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() <= 1000)) &&
                (!('originalPrice' in data) || (data.originalPrice == null || data.originalPrice is number)) &&
                (!('saleEndDate' in data) || (data.saleEndDate == null || data.saleEndDate is string)) &&
                (!('openInBrowser' in data) || (data.openInBrowser is bool)) &&
                (!('unlimitedAccess' in data) || (data.unlimitedAccess is bool)) &&
                (!('isLuxury' in data) || (data.isLuxury is bool)) &&
+               (!('updatedAt' in data) || (data.updatedAt == request.time || data.updatedAt == null));
+      }
+    }
+
+    // -- Collection: Protected Book Files (Verified Purchasers & Admins Only) --
+    match /book_files/{bookId} {
+      allow get: if isValidId(bookId) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          isNotBanned() &&
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          bookId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.ownedBookIds
+        )
+      );
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(bookId) && isValidBookFile(incoming());
+      allow delete: if isAdmin() && isValidId(bookId);
+
+      function isValidBookFile(data) {
+        return data.keys().hasAll(['fileUrl']) &&
+               data.keys().hasOnly(['fileUrl', 'openInBrowser', 'unlimitedAccess', 'updatedAt']) &&
+               data.fileUrl is string &&
+               data.fileUrl.size() <= 1000 &&
+               (data.fileUrl == '' || data.fileUrl.matches('^https?://.+')) &&
+               (!('openInBrowser' in data) || (data.openInBrowser is bool)) &&
+               (!('unlimitedAccess' in data) || (data.unlimitedAccess is bool)) &&
                (!('updatedAt' in data) || (data.updatedAt == request.time || data.updatedAt == null));
       }
     }
@@ -227,27 +270,18 @@ service cloud.firestore {
 
     // -- Admin Registration Secrets --
     match /admin_registration/{code} {
-      allow get: if isSignedIn(); // Allow get if they know the code
-      allow list: if isAdmin();
-      allow write: if isAdmin();
+      allow read, write: if false;
     }
 
     // -- Admin Lookups --
     match /admins/{userId} {
-      allow read, get, list: if isSignedIn();
-      allow create: if isEmailAdmin() || (
-        isOwner(userId) && 
-        isNotBanned() &&
-        (
-          incoming().registrationCode != null && (
-            incoming().registrationCode == 'ADMIN2026' ||
-            exists(/databases/$(database)/documents/admin_registration/$(incoming().registrationCode)) ||
-            incoming().registrationCode == get(/databases/$(database)/documents/settings/site).data.adminCode
-          )
-        )
-      );
-      allow delete: if (isFounder() && userId != request.auth.uid && (!exists(/databases/$(database)/documents/users/$(userId)) || !(get(/databases/$(database)/documents/users/$(userId)).data.email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']))) || (isOwner(userId) && !isFounder() && !isManager());
-      allow update: if (isEmailAdmin() && (isFounder() || isOwner(userId))) || (isOwner(userId) && isNotBanned() && incoming().registrationCode == 'ADMIN2026');
+      allow get: if isFounder() || isOwner(userId) || (isManager() && isNotBanned() && existing().email.lower() != 'albladymsm@gmail.com');
+      allow list: if isFounder() || (isManager() && isNotBanned() && resource.data.email.lower() != 'albladymsm@gmail.com');
+      // New administrator records are disabled; only the two email allowlist accounts are admins.
+      allow create: if false;
+      allow update, delete: if isFounder() && userId != request.auth.uid &&
+        (!exists(/databases/$(database)/documents/users/$(userId)) ||
+          !(get(/databases/$(database)/documents/users/$(userId)).data.email.lower() in ['albladymsm@gmail.com', 'bjh788822@gmail.com']));
     }
 
     // -- Collection: Notifications --
@@ -358,11 +392,12 @@ service cloud.firestore {
 
     // -- Collection: Settings --
     match /settings/{settingId} {
-      allow read: if (settingId == 'site') || isAdmin();
+      allow read: if isAdmin() || (settingId == 'site' && !resource.data.keys().hasAny(['email', 'adminCode', 'smtpPassword', 'smtpPass', 'smtpUser', 'smtpUsername', 'emailPassword', 'emailUser', 'gmailPassword', 'apiKey', 'geminiApiKey', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'telegramBotToken', 'TELEGRAM_BOT_TOKEN', 'botToken', 'BOT_ADMIN_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'SESSION_SECRET', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'serviceAccountJson', 'privateKey', 'private_key']));
       allow write: if isAdmin() && isValidSetting(incoming());
       
       function isValidSetting(data) {
-        return (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 100)) &&
+        return !data.keys().hasAny(['email', 'adminCode', 'smtpPassword', 'smtpPass', 'smtpUser', 'smtpUsername', 'emailPassword', 'emailUser', 'gmailPassword', 'apiKey', 'geminiApiKey', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'telegramBotToken', 'TELEGRAM_BOT_TOKEN', 'botToken', 'BOT_ADMIN_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'SESSION_SECRET', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'serviceAccountJson', 'privateKey', 'private_key']) &&
+               (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 100)) &&
                (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
                (!('snapchat' in data) || (data.snapchat is string && data.snapchat.size() <= 500)) &&
                (!('instagram' in data) || (data.instagram is string && data.instagram.size() <= 500)) &&
@@ -370,27 +405,17 @@ service cloud.firestore {
                (!('telegram' in data) || (data.telegram is string && data.telegram.size() <= 500)) &&
                (!('youtube' in data) || (data.youtube is string && data.youtube.size() <= 500)) &&
                (!('subscriptionLink' in data) || (data.subscriptionLink is string && data.subscriptionLink.size() <= 1000)) &&
-               (!('adminCode' in data) || (data.adminCode is string && data.adminCode.size() <= 100)) &&
                (!('updatedAt' in data) || (data.updatedAt == request.time || data.updatedAt == null));
       }
     }
 
     // -- Collection: Coupons --
     match /coupons/{couponId} {
-      allow get, list: if isSignedIn();
+      // Coupon records contain private redemption metadata; customers validate
+      // and redeem codes strictly through the authenticated server endpoints.
+      allow get, list: if isAdmin();
       allow create: if isAdmin() && isValidCoupon(incoming());
-      allow update: if isSignedIn() && (
-        isAdmin() || (
-          isValidCoupon(incoming()) && 
-          incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'usedBy', 'updatedAt']) && 
-          incoming().usageCount == existing().usageCount + 1 && 
-          !(request.auth.uid in existing().get('usedBy', [])) &&
-          'usedBy' in incoming() &&
-          request.auth.uid in incoming().usedBy &&
-          incoming().usedBy.size() == existing().get('usedBy', []).size() + 1 &&
-          (incoming().updatedAt == request.time || !('updatedAt' in incoming()))
-        )
-      );
+      allow update: if isAdmin() && isValidCoupon(incoming());
       allow delete: if isAdmin();
 
       function isValidCoupon(data) {
@@ -410,28 +435,116 @@ service cloud.firestore {
 
     // -- Collection: Banned Devices --
     match /banned_devices/{deviceId} {
-      allow get: if isValidId(deviceId);
+      // Guests must be able to check their own device ID / fingerprint (including when
+      // no ban document exists yet, i.e., resource == null). Public docs carry no PII.
+      allow get: if isValidId(deviceId) && (resource == null || isValidBannedDevice(resource.data));
       allow list: if isAdmin();
 
-      allow create, update: if isAdmin() &&
+      allow create: if isAdmin() &&
         isValidId(deviceId) &&
         isValidBannedDevice(incoming()) &&
-        !(incoming().get('userEmail', '').lower() == 'albladymsm@gmail.com') &&
-        !(incoming().get('userEmail', '').lower() == 'bjh788822@gmail.com' && !isFounder());
+        exists(/databases/$(database)/documents/users/$(incoming().userId)) &&
+        get(/databases/$(database)/documents/users/$(incoming().userId)).data.email.lower() != 'albladymsm@gmail.com' &&
+        (get(/databases/$(database)/documents/users/$(incoming().userId)).data.email.lower() != 'bjh788822@gmail.com' || isFounder());
+
+      allow update: if isAdmin() &&
+        isValidId(deviceId) &&
+        isValidBannedDevice(incoming()) &&
+        exists(/databases/$(database)/documents/users/$(incoming().userId)) &&
+        (
+          get(/databases/$(database)/documents/users/$(incoming().userId)).data.email.lower() != 'albladymsm@gmail.com' ||
+          (isFounder() && incoming().banned == false)
+        ) &&
+        (
+          get(/databases/$(database)/documents/users/$(incoming().userId)).data.email.lower() != 'bjh788822@gmail.com' ||
+          isFounder()
+        );
 
       allow delete: if isAdmin() &&
         isValidId(deviceId) &&
-        !(existing().get('userEmail', '').lower() == 'bjh788822@gmail.com' && !isFounder());
+        exists(/databases/$(database)/documents/users/$(existing().userId)) &&
+        (
+          get(/databases/$(database)/documents/users/$(existing().userId)).data.email.lower() != 'albladymsm@gmail.com' ||
+          isFounder()
+        ) &&
+        (
+          get(/databases/$(database)/documents/users/$(existing().userId)).data.email.lower() != 'bjh788822@gmail.com' ||
+          isFounder()
+        );
 
       function isValidBannedDevice(data) {
-        return data.keys().hasAll(['deviceId', 'banned', 'bannedAt']) &&
+        return data.keys().hasAll(['deviceId', 'userId', 'banned', 'bannedAt']) &&
+               data.keys().hasOnly(['deviceId', 'userId', 'banned', 'bannedAt', 'kind']) &&
                data.deviceId == deviceId &&
                isValidId(data.deviceId) &&
+               data.userId is string && data.userId.size() <= 128 &&
                data.banned is bool &&
                data.bannedAt is string && data.bannedAt.size() <= 64 &&
-               (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
-               (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 200)) &&
-               (!('bannedBy' in data) || (data.bannedBy is string && data.bannedBy.size() <= 200));
+               (!('kind' in data) || data.kind in ['device_id', 'fingerprint']);
+      }
+    }
+
+    // -- Collection: Support Tickets (Persistent Across Devices) --
+    match /tickets/{ticketId} {
+      allow get: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+        isNotBanned() &&
+        isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        request.auth.token.email != null &&
+        incoming().customerEmail.lower() == request.auth.token.email.lower() &&
+        incoming().status == 'مفتوحة' &&
+        incoming().adminReply == '' &&
+        incoming().createdAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().customerEmail == existing().customerEmail &&
+        incoming().issue == existing().issue &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'repliedAt', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(ticketId);
+
+      function isValidTicket(data) {
+        return data.keys().hasAll(['userId', 'customerEmail', 'issue', 'status', 'adminReply', 'createdAt']) &&
+               data.keys().hasOnly(['id', 'userId', 'customerEmail', 'customerName', 'issue', 'status', 'adminReply', 'repliedAt', 'createdAt', 'updatedAt']) &&
+               data.userId is string && data.userId.size() <= 128 &&
+               data.customerEmail is string && data.customerEmail.size() <= 200 &&
+               (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 120)) &&
+               data.issue is string && data.issue.size() >= 1 && data.issue.size() <= 2000 &&
+               data.status is string && data.status.size() <= 64 &&
+               data.adminReply is string && data.adminReply.size() <= 2000 &&
+               (!('repliedAt' in data) || (data.repliedAt is string && data.repliedAt.size() <= 64)) &&
+               data.createdAt is timestamp;
+      }
+    }
+
+    // -- Collection: Persistent Admin Notifications --
+    match /admin_notifications/{notifId} {
+      allow get, list, update, delete: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isNotBanned() &&
+        isValidId(notifId) &&
+        isValidAdminNotification(incoming()) &&
+        incoming().read == false &&
+        incoming().createdAt == request.time;
+
+      function isValidAdminNotification(data) {
+        return data.keys().hasAll(['type', 'title', 'message', 'read', 'createdAt']) &&
+               data.keys().hasOnly(['type', 'title', 'message', 'meta', 'read', 'createdAt']) &&
+               data.type in ['ticket', 'book_order'] &&
+               data.title is string && data.title.size() <= 200 &&
+               data.message is string && data.message.size() <= 1000 &&
+               (!('meta' in data) || data.meta is map) &&
+               data.read is bool &&
+               data.createdAt is timestamp;
       }
     }
   }

@@ -1,9 +1,18 @@
 import React, { useState, useEffect } from "react";
 import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from "firebase/firestore";
+import { auth, db } from "../lib/firebase";
+import {
   SupportTicketRecord,
-  TICKETS_UPDATED_EVENT,
-  readStoredSupportTickets,
-  writeStoredSupportTickets,
+  normalizeTicketDoc,
 } from "./AdminTicketsTab";
 import { notifyNewTicketCreated } from "../utils/adminNotifications";
 
@@ -11,19 +20,47 @@ function getTodayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function getUserDailyLimitKey(email?: string | null): string {
-  const cleanEmail = (email || "").trim().toLowerCase();
-  return cleanEmail ? `store_last_ticket_date_${cleanEmail}` : "";
-}
-
 function generateTicketNumber(): string {
   const randomDigits = Math.floor(1000 + Math.random() * 9000);
-  return `TKT-${randomDigits}`;
+  return `TKT-${Date.now().toString(36).toUpperCase()}-${randomDigits}`;
 }
 
 export interface TicketCurrentUser {
+  uid?: string | null;
   email?: string | null;
   name?: string | null;
+}
+
+function useUserTicketsFromFirestore(currentUser?: TicketCurrentUser | null) {
+  const uid = currentUser?.uid || auth.currentUser?.uid || "";
+  const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
+
+  useEffect(() => {
+    if (!uid) {
+      setTickets([]);
+      return;
+    }
+    const q = query(
+      collection(db, "tickets"),
+      where("userId", "==", uid),
+      limit(50)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const items = snapshot.docs
+          .map((snap) => normalizeTicketDoc(snap.id, snap.data() as Record<string, any>))
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setTickets(items);
+      },
+      (err) => {
+        console.warn("Could not listen to user tickets:", err);
+      }
+    );
+    return () => unsubscribe();
+  }, [uid]);
+
+  return tickets;
 }
 
 interface CustomerTicketRepliesPanelProps {
@@ -33,31 +70,9 @@ interface CustomerTicketRepliesPanelProps {
 export function CustomerTicketRepliesPanel({
   currentUser = null,
 }: CustomerTicketRepliesPanelProps) {
-  const userEmail = (currentUser?.email || "").trim();
-  const isLoggedIn = Boolean(userEmail);
-  const [tickets, setTickets] = useState<SupportTicketRecord[]>(() =>
-    readStoredSupportTickets()
-  );
-
-  useEffect(() => {
-    const syncTickets = () => {
-      setTickets(readStoredSupportTickets());
-    };
-    syncTickets();
-    window.addEventListener("storage", syncTickets);
-    window.addEventListener(TICKETS_UPDATED_EVENT, syncTickets);
-    return () => {
-      window.removeEventListener("storage", syncTickets);
-      window.removeEventListener(TICKETS_UPDATED_EVENT, syncTickets);
-    };
-  }, []);
-
-  const myTickets = isLoggedIn
-    ? tickets.filter(
-        (t) =>
-          (t.customerEmail || "").toLowerCase() === userEmail.toLowerCase()
-      )
-    : [];
+  const userEmail = (currentUser?.email || auth.currentUser?.email || "").trim();
+  const isLoggedIn = Boolean(userEmail && (currentUser?.uid || auth.currentUser?.uid));
+  const myTickets = useUserTicketsFromFirestore(currentUser);
 
   return (
     <div dir="rtl" className="rounded-2xl bg-[#111b24] border border-white/10 p-4 space-y-3 text-white">
@@ -86,7 +101,7 @@ export function CustomerTicketRepliesPanel({
                   رقم التذكرة: {ticket.id}
                 </span>
                 <span className="px-2 py-0.5 rounded-md bg-white/5 text-slate-300 text-[11px]">
-                  {ticket.status || "مغلقة"}
+                  {ticket.status || "مفتوحة"}
                 </span>
               </div>
 
@@ -128,57 +143,25 @@ export default function StoreTicketsSection({
   onTicketCreated,
   ownerNotifyEndpoint = "/api/notifications/owner-email",
 }: StoreTicketsSectionProps) {
-  const userEmail = (currentUser?.email || "").trim();
-  const isLoggedIn = Boolean(userEmail);
+  const activeUid = currentUser?.uid || auth.currentUser?.uid || "";
+  const userEmail = (currentUser?.email || auth.currentUser?.email || "").trim();
+  const isLoggedIn = Boolean(activeUid && userEmail);
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [issueText, setIssueText] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
   const [isError, setIsError] = useState(false);
-  const [tickets, setTickets] = useState<SupportTicketRecord[]>(() =>
-    readStoredSupportTickets()
+  const [submitting, setSubmitting] = useState(false);
+  const myTickets = useUserTicketsFromFirestore(currentUser);
+
+  const hasTicketToday = myTickets.some(
+    (t) => t.createdAt && t.createdAt.slice(0, 10) === getTodayKey()
   );
-
-  const checkHasTicketTodayForUser = (email?: string | null): boolean => {
-    const key = getUserDailyLimitKey(email);
-    if (!key) return false;
-    try {
-      return localStorage.getItem(key) === getTodayKey();
-    } catch {
-      return false;
-    }
-  };
-
-  const [hasTicketToday, setHasTicketToday] = useState<boolean>(() =>
-    checkHasTicketTodayForUser(userEmail)
-  );
-
-  const loadTickets = () => {
-    setTickets(readStoredSupportTickets());
-  };
 
   useEffect(() => {
-    loadTickets();
-    setHasTicketToday(checkHasTicketTodayForUser(userEmail));
     setStatusMessage("");
     setIsFormOpen(false);
     setIsError(false);
-  }, [userEmail]);
-
-  useEffect(() => {
-    const checkDayAndTickets = () => {
-      loadTickets();
-      setHasTicketToday(checkHasTicketTodayForUser(userEmail));
-    };
-    window.addEventListener("storage", checkDayAndTickets);
-    window.addEventListener(TICKETS_UPDATED_EVENT, checkDayAndTickets);
-    const timer = setInterval(checkDayAndTickets, 60000);
-
-    return () => {
-      window.removeEventListener("storage", checkDayAndTickets);
-      window.removeEventListener(TICKETS_UPDATED_EVENT, checkDayAndTickets);
-      clearInterval(timer);
-    };
   }, [userEmail]);
 
   const handleOpenTicketClick = () => {
@@ -193,10 +176,7 @@ export default function StoreTicketsSection({
       return;
     }
 
-    const alreadyOpenedToday = checkHasTicketTodayForUser(userEmail);
-    setHasTicketToday(alreadyOpenedToday);
-
-    if (alreadyOpenedToday) {
+    if (hasTicketToday) {
       setIsError(true);
       setIsFormOpen(false);
       setStatusMessage(
@@ -209,15 +189,11 @@ export default function StoreTicketsSection({
     setIsFormOpen(true);
   };
 
-  const notifyOwnersByEmail = async (ticket: SupportTicketRecord) => {
-    await notifyNewTicketCreated(ticket, ownerNotifyEndpoint);
-  };
-
   const handleSubmitTicket = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setIsError(false);
 
-    if (!isLoggedIn) {
+    if (!isLoggedIn || !activeUid) {
       setIsFormOpen(false);
       setStatusMessage("يجب تسجيل الدخول في الموقع أولاً لفتح تذكرة دعم فني.");
       if (typeof onRequireLogin === "function") {
@@ -226,9 +202,8 @@ export default function StoreTicketsSection({
       return;
     }
 
-    if (checkHasTicketTodayForUser(userEmail)) {
+    if (hasTicketToday) {
       setIsError(true);
-      setHasTicketToday(true);
       setIsFormOpen(false);
       setStatusMessage(
         "عذراً، مسموح بفتح تذكرة دعم فني واحدة فقط في اليوم الواحد لهذا البريد."
@@ -236,53 +211,56 @@ export default function StoreTicketsSection({
       return;
     }
 
-    const cleanIssue = issueText.trim();
+    const cleanIssue = issueText.trim().slice(0, 2000);
     if (!cleanIssue) return;
 
-    const newTicket: SupportTicketRecord = {
-      id: generateTicketNumber(),
-      customerEmail: userEmail,
-      customerName: currentUser?.name || "",
-      issue: cleanIssue,
-      status: "مغلقة",
-      adminReply: "",
-      repliedAt: "",
-      createdAt: new Date().toISOString(),
-    };
+    const ticketId = generateTicketNumber();
+    const nowIso = new Date().toISOString();
+    setSubmitting(true);
 
     try {
-      const existing = readStoredSupportTickets();
-      const updated = [newTicket, ...existing];
-      const limitKey = getUserDailyLimitKey(userEmail);
-      if (limitKey) {
-        localStorage.setItem(limitKey, getTodayKey());
+      await setDoc(doc(db, "tickets", ticketId), {
+        id: ticketId,
+        userId: activeUid,
+        customerEmail: userEmail,
+        customerName: (currentUser?.name || auth.currentUser?.displayName || "").slice(0, 120),
+        issue: cleanIssue,
+        status: "مفتوحة",
+        adminReply: "",
+        createdAt: serverTimestamp(),
+      });
+
+      const newTicket: SupportTicketRecord = {
+        id: ticketId,
+        userId: activeUid,
+        customerEmail: userEmail,
+        customerName: currentUser?.name || "",
+        issue: cleanIssue,
+        status: "مفتوحة",
+        adminReply: "",
+        repliedAt: "",
+        createdAt: nowIso,
+      };
+
+      setIssueText("");
+      setIsFormOpen(false);
+      setStatusMessage(
+        `تم إنشاء التذكرة رقم (${ticketId}) وحفظها لبريدك (${userEmail}). المشكلة سوف تنحل بعد 24 ساعة أو سوف يرد عليك صاحب المتجر.`
+      );
+
+      if (typeof onTicketCreated === "function") {
+        onTicketCreated(newTicket);
       }
-      writeStoredSupportTickets(updated, true);
-      setTickets(updated);
+
+      await notifyNewTicketCreated(newTicket, ownerNotifyEndpoint);
     } catch (err) {
-      console.error("Failed to save ticket:", err);
+      console.error("Failed to create ticket in Firestore:", err);
+      setIsError(true);
+      setStatusMessage("تعذر حفظ التذكرة حالياً. تأكد من تسجيل الدخول وعدم حظر الحساب.");
+    } finally {
+      setSubmitting(false);
     }
-
-    setHasTicketToday(true);
-    setIssueText("");
-    setIsFormOpen(false);
-    setStatusMessage(
-      `تم إنشاء التذكرة رقم (${newTicket.id}) لبريدك (${userEmail}). المشكلة سوف تنحل بعد 24 ساعة أو سوف يرد عليك صاحب المتجر.`
-    );
-
-    if (typeof onTicketCreated === "function") {
-      onTicketCreated(newTicket);
-    }
-
-    await notifyOwnersByEmail(newTicket);
   };
-
-  const myTickets = isLoggedIn
-    ? tickets.filter(
-        (t) =>
-          (t.customerEmail || "").toLowerCase() === userEmail.toLowerCase()
-      )
-    : [];
 
   return (
     <div dir="rtl" className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-white">
@@ -324,7 +302,7 @@ export default function StoreTicketsSection({
             </button>
 
             {isFormOpen && !hasTicketToday && (
-              <form onSubmit={handleSubmitTicket} className="space-y-3 pt-1">
+              <form onSubmit={(e) => void handleSubmitTicket(e)} className="space-y-3 pt-1">
                 <div className="text-xs text-slate-300">
                   البريد المسجل للتذكرة:{" "}
                   <span dir="ltr" className="text-emerald-300 font-semibold">
@@ -333,6 +311,7 @@ export default function StoreTicketsSection({
                 </div>
                 <textarea
                   rows={4}
+                  maxLength={2000}
                   value={issueText}
                   onChange={(e) => setIssueText(e.target.value)}
                   placeholder="اكتب مشكلتك هنا..."
@@ -341,9 +320,10 @@ export default function StoreTicketsSection({
                 />
                 <button
                   type="submit"
-                  className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                  disabled={submitting}
+                  className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-60"
                 >
-                  إرسال
+                  {submitting ? "جاري الإرسال..." : "إرسال"}
                 </button>
               </form>
             )}
@@ -364,58 +344,7 @@ export default function StoreTicketsSection({
       </div>
 
       {/* قسم "ردود التذاكر" */}
-      <div className="rounded-2xl bg-[#111b24] border border-white/10 p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-base font-bold">ردود التذاكر</h3>
-          <span className="text-xs text-slate-400">{myTickets.length} تذكرة</span>
-        </div>
-
-        {!isLoggedIn ? (
-          <div className="rounded-xl bg-[#0b1218] border border-white/5 p-4 text-xs text-slate-400">
-            سجّل دخولك لعرض تذاكرك وردود الدعم الفني عليها.
-          </div>
-        ) : myTickets.length === 0 ? (
-          <div className="rounded-xl bg-[#0b1218] border border-white/5 p-4 text-xs text-slate-400">
-            لا توجد تذاكر مسجلة لبريدك ({userEmail}) حتى الآن.
-          </div>
-        ) : (
-          <div className="space-y-2.5 max-h-80 overflow-y-auto">
-            {myTickets.map((ticket) => (
-              <div
-                key={ticket.id}
-                className="rounded-xl bg-[#0b1218] border border-white/10 p-3 space-y-2 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-emerald-400">
-                    رقم التذكرة: {ticket.id}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-md bg-white/5 text-slate-300 text-[11px]">
-                    {ticket.status || "مغلقة"}
-                  </span>
-                </div>
-
-                <div className="text-slate-300">
-                  <span className="text-slate-400">المشكلة: </span>
-                  {ticket.issue}
-                </div>
-
-                {ticket.adminReply ? (
-                  <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-2.5 text-emerald-200 space-y-1">
-                    <div className="font-bold text-emerald-300">
-                      تم الرد على رقم التذكرة {ticket.id}
-                    </div>
-                    <div>{ticket.adminReply}</div>
-                  </div>
-                ) : (
-                  <div className="text-[11px] text-amber-300/90">
-                    بانتظار رد صاحب المتجر على التذكرة رقم {ticket.id}.
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <CustomerTicketRepliesPanel currentUser={currentUser} />
     </div>
   );
 }

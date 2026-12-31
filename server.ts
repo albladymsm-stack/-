@@ -5,7 +5,8 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import path from "path";
 import { z } from "zod";
-import { getApp, getApps, initializeApp } from "firebase-admin/app";
+import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
+import { getFirestore } from "firebase-admin/firestore";
 import { getAuth } from "firebase-admin/auth";
 import firebaseConfig from "./firebase-applet-config.json";
 import { verifyBankReceiptOnServer } from "./server/gemini";
@@ -21,16 +22,33 @@ import { books as staticBooks } from "./src/data/books";
 import { CURRENCY_CONFIG } from "./src/constants";
 import type { Currency } from "./src/types";
 
-const ADMIN_OWNER_EMAIL = "albladymsm@gmail.com";
-
-function getFirebaseAdminAuth() {
+function getFirebaseAdminApp() {
   if (!firebaseConfig.projectId || firebaseConfig.projectId === "remixed-project-id") {
     return null;
   }
-  const app = getApps().length
-    ? getApp()
-    : initializeApp({ projectId: firebaseConfig.projectId });
-  return getAuth(app);
+  if (getApps().length) return getApp();
+
+  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (serviceAccountJson) {
+    const serviceAccount = JSON.parse(serviceAccountJson);
+    return initializeApp({
+      credential: cert(serviceAccount),
+      projectId: firebaseConfig.projectId,
+    });
+  }
+
+  // On Google Cloud, Application Default Credentials are used automatically.
+  return initializeApp({ projectId: firebaseConfig.projectId });
+}
+
+function getFirebaseAdminAuth() {
+  const app = getFirebaseAdminApp();
+  return app ? getAuth(app) : null;
+}
+
+function getFirebaseAdminDb() {
+  const app = getFirebaseAdminApp();
+  return app ? getFirestore(app, firebaseConfig.firestoreDatabaseId || "(default)") : null;
 }
 
 async function verifyAdminBearerToken(req: Request, res: Response, next: NextFunction) {
@@ -51,8 +69,57 @@ async function verifyAdminBearerToken(req: Request, res: Response, next: NextFun
 
   try {
     const decoded = await adminAuth.verifyIdToken(token);
-    if (decoded.email !== ADMIN_OWNER_EMAIL || decoded.email_verified !== true) {
-      return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذا الإجراء" });
+    const normalizedEmail = String(decoded.email || "").toLowerCase();
+    if (!normalizedEmail || decoded.email_verified !== true) {
+      return res.status(403).json({ error: "يجب استخدام بريد إلكتروني موثّق." });
+    }
+
+    const isFounderAccount = normalizedEmail === "albladymsm@gmail.com";
+    const isPrimaryManager = normalizedEmail === "bjh788822@gmail.com";
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+
+    if (!isFounderAccount) {
+      const userUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(decoded.uid)}`;
+      const userResponse = await fetch(userUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (userResponse.status !== 404 && !userResponse.ok) {
+        return res.status(503).json({ error: "تعذر التحقق من حالة صلاحية الحساب" });
+      }
+      if (userResponse.ok) {
+        const userDocument = await userResponse.json() as {
+          fields?: Record<string, { booleanValue?: boolean }>;
+        };
+        const userFields = userDocument.fields || {};
+        if (
+          userFields.isBanned?.booleanValue === true ||
+          userFields.emailBanned?.booleanValue === true ||
+          userFields.deviceBanned?.booleanValue === true
+        ) {
+          return res.status(403).json({ error: "تم تعليق صلاحية الإدارة لهذا الحساب" });
+        }
+      }
+    }
+
+    if (!isFounderAccount && !isPrimaryManager) {
+      const adminUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/admins/${encodeURIComponent(decoded.uid)}`;
+      const adminResponse = await fetch(adminUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!adminResponse.ok) {
+        return res.status(403).json({ error: "هذا الحساب لا يملك صلاحية الإدارة" });
+      }
+      const adminDocument = await adminResponse.json() as {
+        fields?: Record<string, { stringValue?: string }>;
+      };
+      const adminFields = adminDocument.fields || {};
+      if (
+        adminFields.role?.stringValue !== "admin" ||
+        String(adminFields.email?.stringValue || "").toLowerCase() !== normalizedEmail
+      ) {
+        return res.status(403).json({ error: "وثيقة صلاحية الإدارة غير صالحة" });
+      }
     }
     return next();
   } catch {
@@ -88,6 +155,31 @@ async function requireGoogleAuth(req: AuthenticatedRequest, res: Response, next:
 
   try {
     const decoded = await adminAuth.verifyIdToken(token);
+    const normalizedEmail = String(decoded.email || "").toLowerCase();
+    if (normalizedEmail !== "albladymsm@gmail.com") {
+      const projectId = firebaseConfig.projectId;
+      const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
+      const userUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(decoded.uid)}`;
+      const userResponse = await fetch(userUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (userResponse.status !== 404 && !userResponse.ok) {
+        return res.status(503).json({ accepted: false, error: "تعذر التحقق من حالة الحساب." });
+      }
+      if (userResponse.ok) {
+        const userDocument = await userResponse.json() as {
+          fields?: Record<string, { booleanValue?: boolean }>;
+        };
+        const userFields = userDocument.fields || {};
+        if (
+          userFields.isBanned?.booleanValue === true ||
+          userFields.emailBanned?.booleanValue === true ||
+          userFields.deviceBanned?.booleanValue === true
+        ) {
+          return res.status(403).json({ accepted: false, error: "هذا الحساب موقوف عن استخدام خدمات المتجر." });
+        }
+      }
+    }
     req.verifiedUser = {
       uid: decoded.uid,
       name: String(decoded.name || decoded.email || "عميل"),
@@ -102,6 +194,11 @@ async function requireGoogleAuth(req: AuthenticatedRequest, res: Response, next:
       error: "جلسة تسجيل الدخول غير صالحة، يرجى تسجيل الدخول عبر جوجل.",
     });
   }
+}
+
+function requireGoogleAuthForPendingOrder(req: Request, res: Response, next: NextFunction) {
+  if (req.body?.type !== "pending_order") return next();
+  return requireGoogleAuth(req as AuthenticatedRequest, res, next);
 }
 
 function readFirestoreNumber(field: Record<string, unknown> | undefined): number | null {
@@ -199,13 +296,12 @@ async function hasUserPreviousOrders(
       }),
     });
     if (!resp.ok) return true;
-    const rows = (await resp.json()) as Array<{
+    const rows = await resp.json() as Array<{
       document?: { fields?: Record<string, { stringValue?: string }> };
     }>;
-    return rows.some((r) => {
-      const st = r.document?.fields?.status?.stringValue || "";
-      return st === "approved" || st === "pending" || st === "pending_manual_review";
-    });
+    return rows.some((row) =>
+      ["approved", "pending", "pending_manual_review"].includes(row.document?.fields?.status?.stringValue || "")
+    );
   } catch {
     return true;
   }
@@ -215,97 +311,113 @@ async function fetchValidCouponDiscount(
   couponCode: string,
   subtotalInCurrency: number,
   bearerToken: string,
-  userId?: string
+  userId?: string,
+  currencyRate = 1
 ): Promise<number> {
   const normalized = couponCode.trim().toUpperCase();
   if (!normalized || normalized.length > 64) return 0;
 
-  const projectId = firebaseConfig.projectId;
-  const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
-  if (!projectId || projectId === "remixed-project-id") return 0;
-
   try {
-    const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      projectId
-    )}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
-    const resp = await fetch(queryUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${bearerToken}`,
-      },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: "coupons" }],
-          where: {
-            compositeFilter: {
-              op: "AND",
-              filters: [
-                {
-                  fieldFilter: {
-                    field: { fieldPath: "code" },
-                    op: "EQUAL",
-                    value: { stringValue: normalized },
-                  },
-                },
-                {
-                  fieldFilter: {
-                    field: { fieldPath: "active" },
-                    op: "EQUAL",
-                    value: { booleanValue: true },
-                  },
-                },
-              ],
-            },
-          },
-          limit: 1,
-        },
-      }),
-    });
+    const adminDb = getFirebaseAdminDb();
+    if (!adminDb) return 0;
 
-    if (!resp.ok) return 0;
-    const rows = (await resp.json()) as Array<{
-      document?: { fields?: Record<string, any> };
-    }>;
-    const fields = rows?.[0]?.document?.fields;
-    if (!fields) return 0;
+    // Use the Admin SDK so customer coupon checks do not require public
+    // collection reads or expose private usedBy/customer data.
+    const snapshot = await adminDb.collection("coupons")
+      .where("code", "==", normalized)
+      .limit(5)
+      .get();
+    const couponDoc = snapshot.docs.find((doc) => doc.data().active === true);
+    if (!couponDoc) return 0;
+    const fields = couponDoc.data();
 
-    const expiryStr = typeof fields.expiryDate?.stringValue === "string" ? fields.expiryDate.stringValue : "";
+    const expiryStr = typeof fields.expiryDate === "string" ? fields.expiryDate : "";
     if (expiryStr && new Date(expiryStr) < new Date(new Date().setHours(0, 0, 0, 0))) return 0;
 
-    const usageLimit = readFirestoreNumber(fields.usageLimit) ?? 0;
-    const usageCount = readFirestoreNumber(fields.usageCount) ?? 0;
+    const usageLimit = typeof fields.usageLimit === "number" ? fields.usageLimit : 0;
+    const usageCount = typeof fields.usageCount === "number" ? fields.usageCount : 0;
     if (usageLimit > 0 && usageCount >= usageLimit) return 0;
 
-    // Enforce single use per user
-    const usedByValues: Array<{ stringValue?: string }> = fields.usedBy?.arrayValue?.values || [];
-    if (userId && usedByValues.some((v) => v?.stringValue === userId)) {
-      return 0;
-    }
+    const usedByValues = Array.isArray(fields.usedBy) ? fields.usedBy : [];
+    if (userId && usedByValues.includes(userId)) return 0;
 
-    // Enforce coupon audience (first_order / new_users)
-    const audience = typeof fields.audience?.stringValue === "string" ? fields.audience.stringValue : "all_users";
+    const audience = typeof fields.audience === "string" ? fields.audience : "all_users";
     if ((audience === "first_order" || audience === "new_users") && userId) {
-      const prevOrders = await hasUserPreviousOrders(projectId, databaseId, userId, bearerToken);
-      if (prevOrders) return 0;
+      if (await hasUserPreviousOrders(firebaseConfig.projectId, firebaseConfig.firestoreDatabaseId || "(default)", userId, bearerToken)) return 0;
     }
 
-    const couponType = typeof fields.type?.stringValue === "string" ? fields.type.stringValue : "";
-    const couponValue = readFirestoreNumber(fields.value) ?? 0;
+    const couponValue = typeof fields.value === "number" ? fields.value : 0;
     if (couponValue <= 0) return 0;
 
-    if (couponType === "percentage") {
-      return (subtotalInCurrency * couponValue) / 100;
+    if (fields.type === "percentage") {
+      return Math.min(subtotalInCurrency, (subtotalInCurrency * couponValue) / 100);
     }
-    return couponValue;
-  } catch {
+    return Math.min(subtotalInCurrency, couponValue * currencyRate);
+  } catch (error) {
+    console.error("Coupon validation failed:", error);
     return 0;
   }
 }
 
+async function fetchCouponForCheckout(
+  couponCode: string,
+  subtotalInCurrency: number,
+  bearerToken: string,
+  userId: string,
+  currencyRate = 1
+): Promise<{ id: string; code: string; type: "percentage" | "fixed"; value: number; expiryDate: string; usageLimit: number; usageCount: number; active: boolean; audience: string; discount: number } | null> {
+  const normalized = couponCode.trim().toUpperCase();
+  if (!normalized || normalized.length > 64) return null;
+
+  const adminDb = getFirebaseAdminDb();
+  if (!adminDb) throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON or Google Cloud credentials are required for private coupon validation.");
+
+  const snapshot = await adminDb.collection("coupons").where("code", "==", normalized).limit(5).get();
+  const couponDoc = snapshot.docs.find((doc) => doc.data().active === true);
+  if (!couponDoc) return null;
+  const fields = couponDoc.data();
+
+  const expiryDate = typeof fields.expiryDate === "string" ? fields.expiryDate : "";
+  if (expiryDate && new Date(expiryDate) < new Date(new Date().setHours(0, 0, 0, 0))) return null;
+
+  const usageLimit = typeof fields.usageLimit === "number" ? fields.usageLimit : 0;
+  const usageCount = typeof fields.usageCount === "number" ? fields.usageCount : 0;
+  if (usageLimit > 0 && usageCount >= usageLimit) return null;
+
+  const usedBy = Array.isArray(fields.usedBy) ? fields.usedBy : [];
+  if (userId && usedBy.includes(userId)) return null;
+
+  const audience = typeof fields.audience === "string" ? fields.audience : "all_users";
+  if ((audience === "first_order" || audience === "new_users") &&
+      await hasUserPreviousOrders(firebaseConfig.projectId, firebaseConfig.firestoreDatabaseId || "(default)", userId, bearerToken)) {
+    return null;
+  }
+
+  const type = fields.type === "percentage" ? "percentage" : fields.type === "fixed" ? "fixed" : null;
+  const value = typeof fields.value === "number" ? fields.value : 0;
+  if (!type || value <= 0) return null;
+  const discount = type === "percentage"
+    ? Math.min(subtotalInCurrency, (subtotalInCurrency * value) / 100)
+    : Math.min(subtotalInCurrency, value * currencyRate);
+
+  return {
+    id: couponDoc.id,
+    code: String(fields.code || normalized),
+    type,
+    value,
+    expiryDate,
+    usageLimit,
+    usageCount,
+    active: true,
+    audience,
+    discount,
+  };
+}
+
 const SESSION_COOKIE_NAME = "session_id";
 const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 24; // 1 day
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const SESSION_SECRET = process.env.SESSION_SECRET || (process.env.NODE_ENV === "production" ? "" : crypto.randomBytes(32).toString("hex"));
+if (!SESSION_SECRET) throw new Error("SESSION_SECRET must be configured in production.");
 
 function signSessionId(sessionId: string, issuedAt: number): string {
   const payload = `${sessionId}.${issuedAt}`;
@@ -363,10 +475,6 @@ function verifySameOriginCsrf(req: Request, res: Response, next: NextFunction) {
     } catch {
       return res.status(403).json({ error: "طلب مرفوض: مصدر غير صالح" });
     }
-  }
-
-  if (req.get("x-requested-with")) {
-    return next();
   }
 
   return res.status(403).json({ error: "طلب مرفوض: تعذر التحقق من مصدر الطلب" });
@@ -479,6 +587,16 @@ const promoOfferEmailSchema = z.object({
   offerTitle: z.string().trim().min(1, "عنوان العرض مطلوب").max(150),
   offerDetails: z.string().trim().min(1, "تفاصيل العرض مطلوبة").max(2500),
   recipients: z.array(z.string().trim().max(200)).min(1, "لا توجد إيميلات زبائن محفوظة").max(1000),
+});
+
+const couponValidationSchema = z.object({
+  code: z.string().trim().min(1).max(64),
+  subtotal: z.number().finite().positive().max(1_000_000),
+  currency: z.string().trim().max(10).optional().default("SAR"),
+});
+
+const couponRedeemSchema = z.object({
+  orderId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
 });
 
 const verifyReceiptSchema = z.object({
@@ -613,6 +731,22 @@ async function startServer() {
     message: { error: "تم تجاوز الحد المسموح للإرسال، يرجى المحاولة لاحقاً." },
   });
 
+  const couponLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "تم تجاوز عدد محاولات التحقق من الكوبون." },
+  });
+
+  const receiptLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "تم تجاوز عدد محاولات فحص الإيصال. حاول لاحقاً." },
+  });
+
   // 3. Strict 10kb JSON body limit globally; allow up to 10mb only on base64 receipt verification
   const defaultJsonParser = express.json({ limit: "10kb" });
   const receiptJsonParser = express.json({ limit: "10mb" });
@@ -692,7 +826,7 @@ async function startServer() {
     return res.status(200).json({ ok: true });
   });
 
-  app.post("/api/gemini/verify-receipt", requireGoogleAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/gemini/verify-receipt", receiptLimiter, requireGoogleAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const parsed = verifyReceiptSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -718,8 +852,8 @@ async function startServer() {
         const currencyRate =
           (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
         const subtotalInCurrency = packagePriceSar * currencyRate;
-        const discount = couponCode && req.bearerToken
-          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken, req.verifiedUser?.uid)
+        const discount = couponCode
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken || "", req.verifiedUser?.uid, currencyRate)
           : 0;
         authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
       } else if (bookIds && bookIds.length > 0) {
@@ -734,14 +868,14 @@ async function startServer() {
         const currencyRate =
           (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
         const subtotalInCurrency = subtotalSar * currencyRate;
-        const discount = couponCode && req.bearerToken
-          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken, req.verifiedUser?.uid)
+        const discount = couponCode
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken || "", req.verifiedUser?.uid, currencyRate)
           : 0;
         authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
-      } else if (typeof expectedAmount !== "number") {
+      } else {
         return res.status(400).json({
           accepted: false,
-          error: "يجب تحديد الكتب المطلوبة لحساب المبلغ الصحيح.",
+          error: "يجب تحديد الكتب أو البكج المطلوب لحساب المبلغ الصحيح من الخادم.",
         });
       }
 
@@ -767,6 +901,130 @@ async function startServer() {
       return res.status(status).json({
         accepted: false,
         error: errObj?.message || "تعذر الاتصال بخدمة الفحص الذكي حالياً.",
+      });
+    }
+  });
+
+  app.post("/api/coupons/validate", couponLimiter, requireGoogleAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = couponValidationSchema.safeParse(req.body ?? {});
+    if (!parsed.success || !req.verifiedUser || !req.bearerToken) {
+      return res.status(400).json({ ok: false, error: "بيانات الكوبون غير صالحة." });
+    }
+    try {
+      const currencyRate =
+        (CURRENCY_CONFIG[parsed.data.currency as Currency]?.rate) ?? 1;
+      const coupon = await fetchCouponForCheckout(
+        parsed.data.code,
+        parsed.data.subtotal,
+        req.bearerToken,
+        req.verifiedUser.uid,
+        currencyRate
+      );
+      if (!coupon) return res.status(200).json({ ok: false, valid: false, error: "رمز الكوبون غير صالح أو غير متاح لهذا الحساب." });
+      const { discount, ...safeCoupon } = coupon;
+      return res.status(200).json({ ok: true, valid: true, coupon: safeCoupon, discount });
+    } catch (error) {
+      console.error("Coupon validation endpoint failed:", error);
+      return res.status(503).json({ ok: false, error: "تعذر التحقق الآمن من الكوبون حالياً." });
+    }
+  });
+
+  // Redeem a validated coupon on the server only. The order and coupon are
+  // updated in one transaction so usage limits cannot be raced by clients.
+  app.post("/api/coupons/redeem", couponLimiter, requireGoogleAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = couponRedeemSchema.safeParse(req.body ?? {});
+    if (!parsed.success || !req.verifiedUser) {
+      return res.status(400).json({ ok: false, error: "بيانات استهلاك الكوبون غير صالحة." });
+    }
+
+    const adminDb = getFirebaseAdminDb();
+    if (!adminDb) return res.status(503).json({ ok: false, error: "خدمة الكوبونات غير مهيأة." });
+
+    try {
+      const orderRef = adminDb.collection("orders").doc(parsed.data.orderId);
+      const orderSnapshot = await orderRef.get();
+      if (!orderSnapshot.exists) return res.status(404).json({ ok: false, error: "الطلب غير موجود." });
+      const order = orderSnapshot.data()!;
+      if (order.userId !== req.verifiedUser.uid) return res.status(403).json({ ok: false, error: "لا تملك صلاحية هذا الطلب." });
+      const normalizedCode = String(order.couponCode || "").trim().toUpperCase();
+      if (!normalizedCode) return res.status(400).json({ ok: false, error: "الطلب لا يحتوي على كوبون." });
+      if (!["pending", "pending_manual_review"].includes(String(order.status))) {
+        return res.status(409).json({ ok: false, error: "لا يمكن استهلاك كوبون لهذا الطلب." });
+      }
+
+      const couponQuery = await adminDb.collection("coupons").where("code", "==", normalizedCode).limit(1).get();
+      if (couponQuery.empty) return res.status(409).json({ ok: false, error: "الكوبون لم يعد متاحاً." });
+      const couponRef = couponQuery.docs[0].ref;
+
+      const result = await adminDb.runTransaction(async (transaction) => {
+        const [freshOrderSnapshot, couponSnapshot] = await Promise.all([
+          transaction.get(orderRef),
+          transaction.get(couponRef),
+        ]);
+        if (!freshOrderSnapshot.exists || !couponSnapshot.exists) throw new Error("COUPON_OR_ORDER_NOT_FOUND");
+        const freshOrder = freshOrderSnapshot.data()!;
+        const coupon = couponSnapshot.data()!;
+        if (freshOrder.userId !== req.verifiedUser!.uid ||
+            String(freshOrder.couponCode || "").trim().toUpperCase() !== normalizedCode ||
+            !["pending", "pending_manual_review"].includes(String(freshOrder.status))) {
+          throw new Error("ORDER_NOT_ELIGIBLE");
+        }
+        if (freshOrder.couponRedemptionCompleted === true) return { alreadyRedeemed: true };
+
+        const now = new Date();
+        const expiryDate = typeof coupon.expiryDate === "string" ? new Date(coupon.expiryDate) : null;
+        const usageLimit = typeof coupon.usageLimit === "number" ? coupon.usageLimit : 0;
+        const usageCount = typeof coupon.usageCount === "number" ? coupon.usageCount : 0;
+        const usedBy = Array.isArray(coupon.usedBy) ? coupon.usedBy : [];
+        const couponType = coupon.type === "percentage" ? "percentage" : coupon.type === "fixed" ? "fixed" : null;
+        const couponValue = typeof coupon.value === "number" ? coupon.value : 0;
+        const subtotal = typeof freshOrder.subtotal === "number" ? freshOrder.subtotal : NaN;
+        const recordedDiscount = typeof freshOrder.discountAmount === "number" ? freshOrder.discountAmount : NaN;
+        const expectedDiscount = couponType === "percentage"
+          ? Math.min(subtotal, (subtotal * couponValue) / 100)
+          : couponType === "fixed" ? Math.min(subtotal, couponValue) : NaN;
+        if (coupon.active !== true ||
+            !couponType || !Number.isFinite(couponValue) || couponValue <= 0 ||
+            !Number.isFinite(subtotal) || subtotal <= 0 ||
+            !Number.isFinite(recordedDiscount) || recordedDiscount <= 0 ||
+            Math.abs(recordedDiscount - expectedDiscount) > 0.02 ||
+            (expiryDate && Number.isFinite(expiryDate.getTime()) && expiryDate < new Date(now.setHours(0, 0, 0, 0))) ||
+            (usageLimit > 0 && usageCount >= usageLimit) ||
+            usedBy.includes(req.verifiedUser!.uid)) {
+          throw new Error("COUPON_NO_LONGER_AVAILABLE");
+        }
+
+        const audience = typeof coupon.audience === "string" ? coupon.audience : "all_users";
+        if (audience === "first_order" || audience === "new_users") {
+          const userOrders = await transaction.get(
+            adminDb.collection("orders").where("userId", "==", req.verifiedUser!.uid)
+          );
+          const hasEarlierOrder = userOrders.docs.some((candidate) =>
+            candidate.id !== orderRef.id &&
+            !["rejected", "ai_rejected"].includes(String(candidate.data().status))
+          );
+          if (hasEarlierOrder) throw new Error("COUPON_NO_LONGER_AVAILABLE");
+        }
+
+        transaction.update(couponRef, {
+          usageCount: usageCount + 1,
+          usedBy: [...usedBy, req.verifiedUser!.uid],
+          updatedAt: new Date().toISOString(),
+        });
+        transaction.update(orderRef, {
+          couponRedemptionCompleted: true,
+          couponRedeemedAt: new Date().toISOString(),
+        });
+        return { alreadyRedeemed: false };
+      });
+
+      return res.status(200).json({ ok: true, redeemed: true, alreadyRedeemed: result.alreadyRedeemed });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const status = message === "ORDER_NOT_ELIGIBLE" ? 409 : message === "COUPON_NO_LONGER_AVAILABLE" ? 409 : message === "COUPON_OR_ORDER_NOT_FOUND" ? 404 : 503;
+      return res.status(status).json({
+        ok: false,
+        error: status === 409 ? "تعذر استهلاك الكوبون لهذا الطلب؛ تحقق من صلاحية الكوبون." : "تعذر تسجيل استخدام الكوبون بأمان.",
       });
     }
   });
@@ -831,7 +1089,7 @@ async function startServer() {
 
   app.post("/api/notifications/ticket-email", contactLimiter, handleTicketEmailNotification);
 
-  app.post("/api/notifications/owner-email", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/notifications/owner-email", contactLimiter, requireGoogleAuthForPendingOrder, async (req: Request, res: Response) => {
     if (req.body?.type === "pending_order") {
       const parsedOrder = ownerPendingOrderSchema.safeParse(req.body);
       if (!parsedOrder.success) {
@@ -867,7 +1125,7 @@ async function startServer() {
     return handleTicketEmailNotification(req, res);
   });
 
-  app.post("/api/notifications/ticket-reply-email", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/notifications/ticket-reply-email", verifyAdminBearerToken, contactLimiter, async (req: Request, res: Response) => {
     const parsed = ticketReplyEmailSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({
@@ -930,14 +1188,14 @@ async function startServer() {
   );
 
   // Unified /api/email/* endpoints
-  app.get("/api/email/verify", async (_req: Request, res: Response) => {
+  app.get("/api/email/verify", verifyAdminBearerToken, async (_req: Request, res: Response) => {
     const status = await verifySmtpConnection();
     return res.status(status.ok ? 200 : 500).json(status);
   });
 
   app.post("/api/email/new-ticket", contactLimiter, handleTicketEmailNotification);
 
-  app.post("/api/email/new-order", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/email/new-order", requireGoogleAuth, contactLimiter, async (req: AuthenticatedRequest, res: Response) => {
     const parsed = apiNewOrderEmailSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({
@@ -964,7 +1222,7 @@ async function startServer() {
     return res.status(200).json({ ok: true, notifyResult });
   });
 
-  app.post("/api/email/order-approved", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/email/order-approved", verifyAdminBearerToken, contactLimiter, async (req: Request, res: Response) => {
     const parsed = apiOrderApprovedEmailSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({
@@ -991,7 +1249,7 @@ async function startServer() {
     return res.status(200).json({ ok: true, notifyResult });
   });
 
-  app.post("/api/email/ticket-reply", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/email/ticket-reply", verifyAdminBearerToken, contactLimiter, async (req: Request, res: Response) => {
     const parsed = ticketReplyEmailSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({
@@ -1021,7 +1279,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/email/promo-offer", contactLimiter, async (req: Request, res: Response) => {
+  app.post("/api/email/promo-offer", verifyAdminBearerToken, contactLimiter, async (req: Request, res: Response) => {
     const parsed = promoOfferEmailSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({

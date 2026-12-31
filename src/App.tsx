@@ -59,25 +59,16 @@ import FollowUsSection, {
   saveStoredSocialLinks,
 } from "./components/FollowUsSection";
 import { useFirebase } from "./context/FirebaseContext";
-import { collection, onSnapshot, getDoc, setDoc, doc, serverTimestamp, deleteDoc, updateDoc, query, limit } from "firebase/firestore";
+import { collection, onSnapshot, setDoc, doc, getDoc, serverTimestamp, updateDoc, query, limit } from "firebase/firestore";
 import { db, handleFirestoreError, isOfflineFirestoreError, OperationType } from "./lib/firebase";
 import { normalizeCategoryKey, translateCategory } from "./utils/productCleaner";
 import {
-  ADMIN_SECRET_CODE,
-  handleSearchWithAdminCode,
   isFounderEmail,
   isFounderOrManager,
   isPermanentAdminEmail,
-  SearchAdminUserState,
-  shouldShowAdminCodeButton,
 } from "./utils/roleAndBanGuard";
 import {
-  AdminPromotionAlert,
-  getAdminPromotionAlerts,
-  getSessionPromotedAdmin,
   handleLogoutCleanup,
-  markAdminAlertRead,
-  promoteUserBySecretCode,
 } from "./utils/adminSessionCodeAndAlerts";
 import { RESPONSIVE_SIZES, sizeClass } from "./utils/responsiveSizingConfig";
 
@@ -97,7 +88,6 @@ export default function App() {
     updateQuantity,
     removeFromCart: removeFromFirebaseCart,
     clearCart,
-    notifyFounderAndManager,
     toggleWishlist
   } = useFirebase();
   const [books, setBooks] = useState<Book[]>([]);
@@ -113,6 +103,21 @@ export default function App() {
     typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("book") : null
   );
   const [bookRatingSummaries, setBookRatingSummaries] = useState<Record<string, BookRatingSummary>>({});
+  const [ownedBookFiles, setOwnedBookFiles] = useState<Record<string, string>>({});
+
+  const getSafeHttpUrl = (raw?: string | null): string => {
+    if (!raw || typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.toString();
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  };
   const [showReviewPrompt, setShowReviewPrompt] = useState(false);
   const [autoOpenReviewForm, setAutoOpenReviewForm] = useState(false);
   const [reviewOrderId, setReviewOrderId] = useState<string | null>(null);
@@ -144,13 +149,11 @@ export default function App() {
     const storedSocial = readStoredSocialLinks();
     return {
       whatsapp: "+966582066500",
-      email: "albladymsm@gmail.com",
       snapchat: storedSocial.snapchat,
       instagram: storedSocial.instagram,
       tiktok: storedSocial.tiktok,
       telegram: storedSocial.telegram,
       youtube: storedSocial.youtube,
-      adminCode: "",
       siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
       bingVerification: "",
@@ -158,25 +161,7 @@ export default function App() {
     };
   });
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
-  const [isAdminRegistrationOpen, setIsAdminRegistrationOpen] = useState(false);
-  const [enteredAdminCode, setEnteredAdminCode] = useState("");
-  const [isRegisteringAdmin, setIsRegisteringAdmin] = useState(false);
-  const [searchAdminState, setSearchAdminState] = useState<SearchAdminUserState>(() => {
-    try {
-      const saved = localStorage.getItem("currentUser");
-      const parsed = saved ? JSON.parse(saved) : {};
-      const sessionPromoted = Boolean(getSessionPromotedAdmin() || sessionStorage.getItem("admin_authorized") === "true");
-      return {
-        ...parsed,
-        isAdmin: sessionPromoted,
-      };
-    } catch {
-      return {};
-    }
-  });
-  const [localAdminAlerts, setLocalAdminAlerts] = useState<AdminPromotionAlert[]>(() => getAdminPromotionAlerts());
   const wasFirestoreAdminRef = useRef(false);
-  const lastAlertToastIdRef = useRef<string | null>(null);
   const [localSiteBanned, setLocalSiteBanned] = useState<boolean>(() => {
     try {
       return localStorage.getItem("siteBanned") === "true";
@@ -196,87 +181,17 @@ export default function App() {
     }
   }, [user?.email]);
 
-  const unreadLocalPromotionAlerts = useMemo(() => {
-    if (!isFounderOrManager(user?.email)) return [];
-    const reader = String(user?.email || "").trim().toLowerCase();
-    return localAdminAlerts.filter((a) => !(a.readBy || []).includes(reader));
-  }, [localAdminAlerts, user?.email]);
-
-  useEffect(() => {
-    if (!isFounderOrManager(user?.email)) return;
-    setLocalAdminAlerts(getAdminPromotionAlerts());
-  }, [user?.email]);
-
-  useEffect(() => {
-    if (!isFounderOrManager(user?.email)) return;
-    if (unreadLocalPromotionAlerts.length > 0) {
-      const latest = unreadLocalPromotionAlerts[0];
-      if (lastAlertToastIdRef.current !== latest.id) {
-        lastAlertToastIdRef.current = latest.id;
-        setToast({ message: latest.message, type: "info", isVisible: true });
-      }
-    }
-  }, [user?.email, unreadLocalPromotionAlerts]);
-
   useEffect(() => {
     if (loading) return;
-
-    const hasSessionAdmin = Boolean(
-      getSessionPromotedAdmin() || sessionStorage.getItem("admin_authorized") === "true"
-    );
-
-    if (!user) {
-      wasFirestoreAdminRef.current = false;
-      setIsAuthorizedAdmin(hasSessionAdmin);
-      return;
-    }
-
-    // 1. Permanent admins (Founder & Manager) are ALWAYS admin
-    if (isPermanentAdminEmail(user.email)) {
-      wasFirestoreAdminRef.current = true;
-      setIsAuthorizedAdmin(true);
-      return;
-    }
-
-    // 2. If promoted via secret code during this session, sync to Firestore admins
-    if (hasSessionAdmin && !isBanned && !localSiteBanned) {
-      setIsAuthorizedAdmin(true);
-      setDoc(
-        doc(db, "admins", user.uid),
-        {
-          email: user.email,
-          name: user.displayName || user.email || "مستخدم بالرمز",
-          registrationCode: ADMIN_SECRET_CODE,
-          promotedByCode: true,
-          isSessionOnly: true,
-          grantedAt: serverTimestamp(),
-        },
-        { merge: true }
-      ).catch((err) => {
-        console.error("Failed syncing search admin promotion:", err);
-      });
-    }
-
-    // 3. Real-time monitoring for non-permanent admins (if Founder revokes, kick out immediately)
-    const adminRef = doc(db, "admins", user.uid);
-    const unsubscribe = onSnapshot(adminRef, (docSnap) => {
-      if (docSnap.exists()) {
-        wasFirestoreAdminRef.current = true;
-        setIsAuthorizedAdmin(true);
-      } else if (wasFirestoreAdminRef.current) {
-        wasFirestoreAdminRef.current = false;
-        handleLogoutCleanup(setSearchAdminState, setIsAdminOpen);
-        setIsAuthorizedAdmin(false);
-      } else {
-        setIsAuthorizedAdmin(hasSessionAdmin);
-      }
-    }, (error) => {
-      console.error("Admin check failed:", error);
-      setIsAuthorizedAdmin(hasSessionAdmin);
-    });
-
-    return () => unsubscribe();
-  }, [user, loading, isBanned, localSiteBanned]);
+    // Only the two verified permanent accounts may ever access the admin dashboard.
+    // Legacy temporary-admin documents and browser/session flags are intentionally ignored.
+    const allowed = user?.emailVerified === true &&
+      isPermanentAdminEmail(user?.email) &&
+      (isFounderEmail(user?.email) || (!isBanned && !localSiteBanned));
+    wasFirestoreAdminRef.current = allowed;
+    setIsAuthorizedAdmin(allowed);
+    if (!allowed) setIsAdminOpen(false);
+  }, [user?.email, user?.emailVerified, loading, isBanned, localSiteBanned]);
 
   useEffect(() => {
     const settingsRef = doc(db, "settings", "site");
@@ -305,7 +220,6 @@ export default function App() {
           tiktok: resolvedSocial.tiktok,
           telegram: resolvedSocial.telegram,
           youtube: resolvedSocial.youtube,
-          adminCode: data.adminCode || "",
           siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
           bingVerification: data.bingVerification || "",
@@ -449,6 +363,39 @@ export default function App() {
   }, []);
 
   const displayBooks = books;
+
+  // Fetch protected download links strictly for books owned by the signed-in user
+  useEffect(() => {
+    const ownedIds: string[] = user && Array.isArray(profile?.ownedBookIds)
+      ? Array.from(new Set(profile.ownedBookIds.filter((id): id is string => typeof id === "string" && id.length > 0)))
+      : [];
+    if (!user || ownedIds.length === 0) {
+      setOwnedBookFiles({});
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      ownedIds.map(async (bid) => {
+        try {
+          const snap = await getDoc(doc(db, "book_files", bid));
+          const url = snap.exists() ? snap.data()?.fileUrl : undefined;
+          return [bid, typeof url === "string" ? url : ""] as const;
+        } catch {
+          return [bid, ""] as const;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, string> = {};
+      entries.forEach(([bid, url]) => {
+        if (url) next[bid] = url;
+      });
+      setOwnedBookFiles(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, profile?.ownedBookIds]);
 
   const packages = useMemo<BookPackage[]>(() => {
     const bookMap = new Map(displayBooks.map((b) => [b.id, b]));
@@ -609,71 +556,9 @@ export default function App() {
     setAutoOpenReviewForm(false);
   };
 
-  const registerAsAdmin = async () => {
-    if (!user) {
-      setIsAdminRegistrationOpen(false);
-      setIsLoginOpen(true);
-      showToast(language === 'ar' ? 'يرجى تسجيل الدخول أولاً' : 'Please login first', 'info');
-      return;
-    }
-
-    if (!enteredAdminCode) {
-      showToast(language === 'ar' ? 'يرجى إدخال الرمز' : 'Please enter the code', 'info');
-      return;
-    }
-
-    setIsRegisteringAdmin(true);
-    try {
-      // 1. Check local settings code (fast path)
-      const matchesSettingsCode = siteSettings.adminCode && enteredAdminCode === siteSettings.adminCode;
-      
-      // 2. Check Firestore admin_registration (robust path)
-      let matchesFirestoreCode = false;
-      if (!matchesSettingsCode) {
-        const codeRef = doc(db, "admin_registration", enteredAdminCode);
-        const codeSnap = await getDoc(codeRef);
-        matchesFirestoreCode = codeSnap.exists();
-      }
-
-      // 3. Permanent admins (Founder & Manager) always succeed
-      const isOwnerEmail = isPermanentAdminEmail(user.email);
-
-      if (matchesSettingsCode || matchesFirestoreCode || isOwnerEmail) {
-        // Log access
-        await setDoc(doc(db, "admins", user.uid), {
-          email: user.email,
-          registrationCode: enteredAdminCode, // Send the actual code for rule validation
-          grantedAt: serverTimestamp()
-        });
-
-        // Set persistent or session auth
-        if (isOwnerEmail) {
-          localStorage.setItem('admin_persistent', 'true');
-        } else {
-          sessionStorage.setItem('admin_authorized', 'true');
-        }
-        
-        setIsAuthorizedAdmin(true);
-        showToast(language === 'ar' ? 'تم الدخول لوضع الإدارة بنجاح!' : 'Successfully entered admin mode!', 'success');
-        setIsAdminRegistrationOpen(false);
-        setEnteredAdminCode("");
-        
-        // Short delay before reload to show toast
-        setTimeout(() => window.location.reload(), 1000);
-      } else {
-        showToast(language === 'ar' ? 'الرمز غير صحيح' : 'Invalid code', 'error');
-      }
-    } catch (err) {
-      console.error("Admin registration error:", err);
-      showToast(language === 'ar' ? 'حدث خطأ أثناء التحقق' : 'An error occurred during verification', 'error');
-    } finally {
-      setIsRegisteringAdmin(false);
-    }
-  };
-
   const performLogout = async () => {
     wasFirestoreAdminRef.current = false;
-    handleLogoutCleanup(setSearchAdminState, setIsAdminOpen);
+    handleLogoutCleanup(null, setIsAdminOpen);
     setIsAuthorizedAdmin(false);
     setIsOrdersOpen(false);
     if (user) {
@@ -682,126 +567,12 @@ export default function App() {
     showToast(language === 'ar' ? 'تم تسجيل الخروج بنجاح' : 'Logged out successfully', 'info');
   };
 
-  const processSearchAdminCheck = async (rawQuery: string) => {
-    const trimmed = String(rawQuery || "").trim();
-    if (!trimmed) return;
-
-    const result = handleSearchWithAdminCode({
-      query: trimmed,
-      user: {
-        ...searchAdminState,
-        email: user?.email || searchAdminState?.email,
-      },
-      setUser: setSearchAdminState,
-      extraValidCode: siteSettings.adminCode,
-      language,
-      onOpenAdminPanel: () => {
-        setIsAuthorizedAdmin(true);
-        try {
-          sessionStorage.setItem("admin_authorized", "true");
-        } catch {
-          // ignore
-        }
-        setIsAdminOpen(true);
-      },
-      onBanUser: async () => {
-        setLocalSiteBanned(true);
-        if (user && !isFounderOrManager(user.email)) {
-          try {
-            await updateDoc(doc(db, "users", user.uid), {
-              isBanned: true,
-              bannedAt: new Date().toISOString(),
-            });
-          } catch (err) {
-            console.error("Failed persisting search ban to Firestore:", err);
-          }
-        }
-      },
-    });
-
-    if (result.mode === "admin_granted") {
-      setSearchQuery("");
-      setIsAuthorizedAdmin(true);
-
-      const promoResult = promoteUserBySecretCode({
-        code: trimmed,
-        extraValidCode: siteSettings.adminCode,
-        currentUser: {
-          id: user?.uid || `GUEST-${Date.now()}`,
-          uid: user?.uid,
-          email: user?.email || "مستخدم بالرمز",
-          name: user?.displayName || user?.email || "مستخدم بالرمز",
-        },
-        onNotifyAdmins: () => {
-          setLocalAdminAlerts(getAdminPromotionAlerts());
-        },
-      });
-
-      if (user) {
-        try {
-          await setDoc(
-            doc(db, "admins", user.uid),
-            {
-              email: user.email,
-              name: user.displayName || user.email || "مستخدم بالرمز",
-              registrationCode: trimmed,
-              promotedByCode: true,
-              isSessionOnly: !isPermanentAdminEmail(user.email),
-              grantedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-
-          await notifyFounderAndManager(
-            language === "ar" ? "تنبيه: دخول أدمن جديد بالرمز" : "Alert: New Admin via Code",
-            promoResult.alert?.message ||
-              `تنبيه: أصبح (${user.email || "مستخدم بالرمز"}) أدمن ودخل لوحة التحكم باستخدام رمز الأدمن.`,
-            "admin_promoted",
-            user.uid
-          );
-        } catch (err) {
-          console.error("Failed registering search admin in Firestore:", err);
-        }
-      }
-      showToast(
-        promoResult.message ||
-          result.message ||
-          (language === "ar"
-            ? "تم تفعيل صلاحية الأدمن وظهور لوحة التحكم."
-            : "Admin access activated."),
-        "success"
-      );
-      return;
-    }
-
-    if (result.mode === "wrong_code") {
-      setSearchQuery("");
-      showToast(result.message || "", "error");
-      return;
-    }
-
-    if (result.mode === "banned") {
-      setSearchQuery("");
-      showToast(result.message || "", "error");
-      return;
-    }
-  };
-
   const handleSearchInputChange = (value: string) => {
     setSearchQuery(value);
-    const trimmed = value.trim();
-    if (
-      trimmed &&
-      (trimmed === ADMIN_SECRET_CODE ||
-        (Boolean(siteSettings.adminCode) && trimmed === String(siteSettings.adminCode).trim()))
-    ) {
-      void processSearchAdminCheck(trimmed);
-    }
   };
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void processSearchAdminCheck(searchQuery);
   };
 
   useEffect(() => {
@@ -909,23 +680,25 @@ export default function App() {
                   : 'Account Suspended'}
             </h1>
             <p className="text-sm text-white/60 leading-relaxed">
-              {searchAdminState?.banReason && !isBanned
-                ? searchAdminState.banReason
-                : isDeviceReason
+              {isDeviceReason
+                ? language === 'ar'
+                  ? 'تم حظر هذا الجوال/الجهاز من دخول الموقع ولا يمكنك تصفح أو استخدام خدمات المتجر في الوقت الحالي.'
+                  : 'This device has been banned from accessing the store by the administration.'
+                : isEmailReason
                   ? language === 'ar'
-                    ? 'تم حظر هذا الجوال/الجهاز من دخول الموقع ولا يمكنك تصفح أو استخدام خدمات المتجر في الوقت الحالي.'
-                    : 'This device has been banned from accessing the store by the administration.'
-                  : isEmailReason
-                    ? language === 'ar'
-                      ? 'تم حظر هذا البريد الإلكتروني من قِبل الإدارة ولا يمكنك الدخول أو استخدام خدمات المتجر في الوقت الحالي.'
-                      : 'This email address has been banned by the administration and can no longer access the store.'
-                    : language === 'ar'
-                      ? 'تم حظر حسابك من قِبل الإدارة ولا يمكنك الدخول أو استخدام خدمات المتجر في الوقت الحالي.'
-                      : 'Your account has been banned by the administration and you can no longer access the store.'}
+                    ? 'تم حظر هذا البريد الإلكتروني من قِبل الإدارة ولا يمكنك الدخول أو استخدام خدمات المتجر في الوقت الحالي.'
+                    : 'This email address has been banned by the administration and can no longer access the store.'
+                  : language === 'ar'
+                    ? 'تم حظر حسابك من قِبل الإدارة ولا يمكنك الدخول أو استخدام خدمات المتجر في الوقت الحالي.'
+                    : 'Your account has been banned by the administration and you can no longer access the store.'}
             </p>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-2xl p-4 text-xs text-white/50 space-y-1">
-            <div className="font-bold text-white/80 truncate">{user?.email || (language === 'ar' ? 'جهاز محظور' : 'Banned Visitor')}</div>
+            <div className="font-bold text-white/80 truncate">{isPermanentAdminEmail(user?.email)
+              ? (isFounderEmail(user?.email)
+                ? (language === 'ar' ? 'المؤسس' : 'Founder')
+                : (language === 'ar' ? 'المدير' : 'Manager'))
+              : (user?.email || (language === 'ar' ? 'جهاز محظور' : 'Banned Visitor'))}</div>
             {profile?.bannedAt && (
               <div>
                 {language === 'ar' ? 'تاريخ الحظر: ' : 'Banned on: '}
@@ -943,12 +716,7 @@ export default function App() {
                 {language === 'ar' ? 'تسجيل الخروج / التبديل لحساب آخر' : 'Sign Out / Switch Account'}
               </button>
             )}
-            <a
-              href={`mailto:${siteSettings.email}`}
-              className="w-full py-3 px-6 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/70 hover:text-white font-bold text-xs transition-all"
-            >
-              {language === 'ar' ? `التواصل مع الإدارة (${siteSettings.email})` : `Contact Support (${siteSettings.email})`}
-            </a>
+
           </div>
         </div>
       </div>
@@ -1093,23 +861,16 @@ export default function App() {
                 <div className="flex items-center gap-1 md:gap-1.5">
                   <span
                     className="hidden lg:inline-block max-w-[140px] truncate text-[11px] font-bold text-emerald-300/90 px-2"
-                    title={user.email || user.displayName || ""}
+                    title={isPermanentAdminEmail(user.email)
+                      ? (isFounderEmail(user.email) ? (language === 'ar' ? 'المؤسس' : 'Founder') : (language === 'ar' ? 'المدير' : 'Manager'))
+                      : (user.displayName || user.email || "")}
                   >
-                    {user.displayName || user.email}
+                    {isPermanentAdminEmail(user.email)
+                      ? (isFounderEmail(user.email) ? (language === 'ar' ? 'المؤسس' : 'Founder') : (language === 'ar' ? 'المدير' : 'Manager'))
+                      : (user.displayName || user.email)}
                   </span>
                   {!isAuthorizedAdmin && (
                     <>
-                      {shouldShowAdminCodeButton(user) && (
-                        <button 
-                          onClick={() => setIsAdminRegistrationOpen(true)}
-                          className={`flex items-center gap-1.5 ${sizeClass(RESPONSIVE_SIZES.header.adminBtnMobile, RESPONSIVE_SIZES.header.adminBtnDesktop)} bg-amber-500/10 border border-amber-500/30 font-black transition-all hover:bg-amber-500/20 text-amber-500 group whitespace-nowrap`}
-                          title={language === 'ar' ? 'التسجيل كادمن' : 'Register as Admin'}
-                        >
-                          <ShieldCheck size={13} className="group-hover:scale-110 transition-transform" />
-                          <span className="hidden sm:inline">{language === 'ar' ? 'أدمن؟' : 'Admin?'}</span>
-                        </button>
-                      )}
-
                       <button 
                         onClick={() => setIsOrdersOpen(true)}
                         className={`flex items-center gap-1.5 ${sizeClass(RESPONSIVE_SIZES.header.adminBtnMobile, RESPONSIVE_SIZES.header.adminBtnDesktop)} bg-emerald-500/10 border border-emerald-500/30 font-black transition-all hover:bg-emerald-500/20 text-emerald-400 group whitespace-nowrap`}
@@ -1660,6 +1421,7 @@ export default function App() {
                     currentUser={
                       user
                         ? {
+                            uid: user.uid,
                             email: user.email || "",
                             name: user.displayName || "",
                           }
@@ -1825,6 +1587,7 @@ export default function App() {
                       currentUser={
                         user
                           ? {
+                              uid: user.uid,
                               email: user.email || "",
                               name: user.displayName || "",
                             }
@@ -1959,13 +1722,14 @@ export default function App() {
                                             </div>
                                           ) : (
                                             <a 
-                                              href={book.fileUrl || "#"} 
+                                              href={getSafeHttpUrl(ownedBookFiles[bookId] || book.fileUrl) || "#"} 
                                               download={book.openInBrowser ? undefined : `${book.title}.pdf`}
                                               target="_blank"
                                               rel="noopener noreferrer"
                                               className={`px-3 py-1.5 rounded-lg text-slate-950 transition-colors flex items-center gap-1.5 text-[11px] font-black ${book.openInBrowser ? 'bg-indigo-400 hover:bg-white' : 'bg-emerald-500 hover:bg-white'}`}
                                               onClick={(e) => {
-                                                if (!book.fileUrl) {
+                                                const safeUrl = getSafeHttpUrl(ownedBookFiles[bookId] || book.fileUrl);
+                                                if (!safeUrl) {
                                                   e.preventDefault();
                                                   showToast(language === 'ar' ? "ملف الكتاب غير متوفر حالياً" : "Book file not available yet", "error");
                                                 } else if (!book.unlimitedAccess) {
@@ -2063,13 +1827,14 @@ export default function App() {
                                             <span className="text-[10px] font-black text-emerald-500/60">{language === 'ar' ? 'تم التحميل' : 'Downloaded'}</span>
                                           ) : (
                                             <a 
-                                              href={book.fileUrl || "#"} 
+                                              href={getSafeHttpUrl(ownedBookFiles[bookId] || book.fileUrl) || "#"} 
                                               download={book.openInBrowser ? undefined : `${book.title}.pdf`}
                                               target="_blank"
                                               rel="noopener noreferrer"
                                               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-950 font-black text-[10px] transition-all shadow ${book.openInBrowser ? 'bg-indigo-400 hover:bg-white' : 'bg-emerald-500 hover:bg-white'}`}
                                               onClick={(e) => {
-                                                if (!book.fileUrl) {
+                                                const safeUrl = getSafeHttpUrl(ownedBookFiles[bookId] || book.fileUrl);
+                                                if (!safeUrl) {
                                                   e.preventDefault();
                                                   showToast(language === 'ar' ? "ملف الكتاب غير متوفر حالياً" : "Book file not available yet", "error");
                                                 } else if (!book.unlimitedAccess) {
@@ -2126,6 +1891,7 @@ export default function App() {
                             currentUser={
                               user
                                 ? {
+                                    uid: user.uid,
                                     email: user.email || "",
                                     name: user.displayName || "",
                                   }
@@ -2280,66 +2046,7 @@ export default function App() {
         showToast={showToast}
       />
 
-      {/* Admin Registration Modal */}
-      <AnimatePresence>
-        {isAdminRegistrationOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.9, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="bg-slate-900 border border-white/10 p-8 rounded-[2.5rem] shadow-2xl w-full max-w-md space-y-6"
-            >
-              <div className="flex justify-between items-center">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-amber-500/10 rounded-xl flex items-center justify-center text-amber-500 border border-amber-500/20">
-                    <ShieldCheck size={20} />
-                  </div>
-                  <h3 className="text-xl font-black text-white">{language === 'ar' ? 'التسجيل كادمن' : 'Admin Access'}</h3>
-                </div>
-                <button onClick={() => setIsAdminRegistrationOpen(false)} className="text-white/20 hover:text-white transition-colors">
-                  <X size={20} />
-                </button>
-              </div>
-
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'أدخل رمز الإدارة' : 'Enter Admin Code'}</label>
-                  <input 
-                    type="password"
-                    value={enteredAdminCode}
-                    onChange={(e) => setEnteredAdminCode(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full bg-slate-950 border border-white/10 rounded-2xl px-5 py-4 text-white focus:border-amber-500/50 outline-none font-mono"
-                  />
-                </div>
-                {isPermanentAdminEmail(user?.email) ? (
-                   <div className="bg-emerald-500/5 border border-emerald-500/20 p-4 rounded-xl">
-                      <p className="text-[10px] text-emerald-400 font-bold leading-relaxed mb-0 text-center">
-                        {language === 'ar' ? 'بصفتك مالك الموقع، يمكنك الدخول بدون رمز. فقط اضغط على تأكيد.' : 'As the owner, you can enter without a code. Just click verify.'}
-                      </p>
-                   </div>
-                ) : (
-                  <p className="text-[10px] text-white/40 italic leading-relaxed">
-                    {language === 'ar' ? 'أدخل الرمز السري الذي حصلت عليه من المدير لترقية حسابك.' : 'Enter the secret code provided by the administrator to upgrade your account.'}
-                  </p>
-                )}
-              </div>
-
-              <button 
-                onClick={registerAsAdmin}
-                disabled={isRegisteringAdmin}
-                className="w-full py-4 bg-amber-500 text-slate-950 rounded-2xl font-black uppercase tracking-widest hover:bg-white transition-all shadow-xl shadow-amber-500/20 flex items-center justify-center gap-3"
-              >
-                {isRegisteringAdmin ? <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1 }} className="w-4 h-4 border-2 border-slate-900/20 border-t-slate-900 rounded-full" /> : <CheckCircle size={18} />}
-                {language === 'ar' ? 'تأكيد الرمز' : 'Verify Code'}
-              </button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      <BookDetailsModal
+            <BookDetailsModal
         book={selectedBook}
         onClose={closeBookDetails}
         onAddToCart={addToCart}

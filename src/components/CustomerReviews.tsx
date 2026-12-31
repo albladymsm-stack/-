@@ -65,6 +65,13 @@ const CustomerReviews: React.FC<CustomerReviewsProps> = ({ language, autoOpenFor
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user) {
+      setMessage({
+        text: language === 'ar' ? 'يجب تسجيل الدخول أولاً لإضافة تقييم.' : 'Please sign in first to submit a review.',
+        type: 'error',
+      });
+      return;
+    }
     if (!name || !comment) return;
 
     setSubmitting(true);
@@ -72,7 +79,7 @@ const CustomerReviews: React.FC<CustomerReviewsProps> = ({ language, autoOpenFor
 
     try {
       await addDoc(collection(db, 'reviews'), {
-        userId: user?.uid || null,
+        userId: user.uid,
         userName: name,
         rating,
         comment,

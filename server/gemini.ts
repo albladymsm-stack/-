@@ -94,7 +94,11 @@ export async function verifyBankReceiptOnServer(params: {
 }): Promise<ReceiptVerificationResult> {
   const { imageBase64, mimeType, expectedAmount, expectedCurrency, language } = params;
   const ai = getAiClient();
-  const model = "gemini-4-hydrogen";
+  const preferredModel = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+  const modelsToTry =
+    preferredModel === "gemini-2.5-flash"
+      ? ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+      : [preferredModel];
   const resolvedMimeType = normalizeMimeType(mimeType);
   const orderCreatedAtISO = new Date().toISOString();
 
@@ -121,40 +125,58 @@ export async function verifyBankReceiptOnServer(params: {
 6. transactionId: رقم المرجع أو العملية إن وُجد.
 7. note: اكتب ملاحظة مختصرة وواضحة باللغة العربية فقط توضح سبب القبول المبدئي أو سبب الرفض بدقة (مثل عدم تطابق المبلغ أو بيانات الحساب أو انتهاء الوقت).`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model,
-      contents: {
-        parts: [
-          { inlineData: { mimeType: resolvedMimeType, data: imageBase64 } },
-          { text: prompt },
-        ],
-      },
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            isTransferReceipt: { type: Type.BOOLEAN },
-            amountMatches: { type: Type.BOOLEAN },
-            accountMatches: { type: Type.BOOLEAN },
-            within30Minutes: { type: Type.BOOLEAN },
-            extractedAmount: { type: Type.NUMBER },
-            transactionId: { type: Type.STRING },
-            date: { type: Type.STRING },
-            note: { type: Type.STRING },
+  let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
+  let lastModelError: unknown;
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const model = modelsToTry[i];
+    try {
+      response = await withRetry(() =>
+        ai.models.generateContent({
+          model,
+          contents: {
+            parts: [
+              { inlineData: { mimeType: resolvedMimeType, data: imageBase64 } },
+              { text: prompt },
+            ],
           },
-          required: [
-            "isTransferReceipt",
-            "amountMatches",
-            "accountMatches",
-            "within30Minutes",
-            "note",
-          ],
-        },
-      },
-    })
-  );
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                isTransferReceipt: { type: Type.BOOLEAN },
+                amountMatches: { type: Type.BOOLEAN },
+                accountMatches: { type: Type.BOOLEAN },
+                within30Minutes: { type: Type.BOOLEAN },
+                extractedAmount: { type: Type.NUMBER },
+                transactionId: { type: Type.STRING },
+                date: { type: Type.STRING },
+                note: { type: Type.STRING },
+              },
+              required: [
+                "isTransferReceipt",
+                "amountMatches",
+                "accountMatches",
+                "within30Minutes",
+                "note",
+              ],
+            },
+          },
+        })
+      );
+      break;
+    } catch (err) {
+      lastModelError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (i < modelsToTry.length - 1 && (msg.includes("404") || msg.includes("NOT_FOUND"))) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!response) {
+    throw lastModelError instanceof Error ? lastModelError : new Error("Gemini verification failed");
+  }
 
   const raw = JSON.parse((response.text ?? "{}").trim()) as {
     isTransferReceipt?: boolean;

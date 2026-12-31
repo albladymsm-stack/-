@@ -1,3 +1,18 @@
+import { auth, db } from "../lib/firebase";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from "firebase/firestore";
 export const ADMIN_NOTIFICATIONS_KEY = "store_admin_notifications_v1";
 export const ADMIN_NOTIFICATIONS_UPDATED_EVENT = "admin_notifications_updated";
 export const OWNER_EMAILS = [
@@ -34,6 +49,11 @@ export interface EmailActionResponse {
     };
   };
   error?: string;
+}
+
+async function getCurrentAdminToken(): Promise<string | undefined> {
+  const currentUser = auth.currentUser;
+  return currentUser ? currentUser.getIdToken() : undefined;
 }
 
 async function postEmailAction(
@@ -105,7 +125,7 @@ export function sendNewBookOrderEmailToOwners(
 }
 
 // 3. عند موافقة صاحب المتجر على طلب كتاب للزبون -> يرسل إيميل للزبون
-export function sendOrderApprovedEmailToCustomer(order: {
+export async function sendOrderApprovedEmailToCustomer(order: {
   id: string;
   customerEmail?: string;
   email?: string;
@@ -121,17 +141,19 @@ export function sendOrderApprovedEmailToCustomer(order: {
       error: "بريد الزبون غير متوفر",
     });
   }
+  const token = await getCurrentAdminToken();
+  if (!token) return { ok: false, error: "يجب تسجيل الدخول بحساب إداري موثّق." };
   return postEmailAction("/order-approved", {
     to: recipient,
     orderId: order.id,
     customerName: order.customerName || "",
     bookTitle: order.bookTitle || order.title || "كتاب رقمي",
     amount: order.amount ?? "-",
-  });
+  }, token);
 }
 
 // 4. عند الرد على تذكرة -> يرسل إيميل للزبون برقم التذكرة
-export function sendTicketReplyEmailToCustomer(
+export async function sendTicketReplyEmailToCustomer(
   ticket: { id: string; customerEmail?: string; issue?: string },
   replyText: string,
   customEndpoint?: string
@@ -142,6 +164,8 @@ export function sendTicketReplyEmailToCustomer(
       error: "لا يوجد بريد إلكتروني للعميل",
     });
   }
+  const token = await getCurrentAdminToken();
+  if (!token) return { ok: false, error: "يجب تسجيل الدخول بحساب إداري موثّق." };
   const payload = {
     to: ticket.customerEmail,
     ticketId: ticket.id,
@@ -150,22 +174,17 @@ export function sendTicketReplyEmailToCustomer(
     subject: `تم الرد على رقم التذكرة ${ticket.id}`,
   };
   if (customEndpoint && customEndpoint !== "/api/notifications/ticket-reply-email") {
-    return fetch(customEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    })
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        return { ok: res.ok && data?.ok !== false, data };
-      })
-      .catch((err) => ({ ok: false, error: err?.message || "Network error" }));
+    return {
+      ok: false,
+      error: "تم تعطيل عناوين البريد المخصصة لأسباب أمنية. استخدم مسار الخادم الداخلي.",
+    };
   }
-  return postEmailAction("/ticket-reply", payload);
+
+  return postEmailAction("/ticket-reply", payload, token);
 }
 
 // 5. عند إطلاق عرض جديد -> يرسل لكل الزبائن المسجلين (BCC)
-export function sendOfferEmailToAllCustomers({
+export async function sendOfferEmailToAllCustomers({
   offerTitle,
   offerDetails,
   customerEmails,
@@ -174,11 +193,13 @@ export function sendOfferEmailToAllCustomers({
   offerDetails: string;
   customerEmails: string[];
 }) {
+  const token = await getCurrentAdminToken();
+  if (!token) return { ok: false, error: "يجب تسجيل الدخول بحساب إداري موثّق." };
   return postEmailAction("/promo-offer", {
     recipients: customerEmails,
     offerTitle,
     offerDetails,
-  });
+  }, token);
 }
 
 export function getAdminNotifications(): StoreAdminNotification[] {
@@ -275,8 +296,90 @@ export interface NewTicketNotificationInput {
   createdAt?: string;
 }
 
+export async function persistAdminNotificationToFirestore(
+  notif: StoreAdminNotification
+): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await setDoc(doc(db, "admin_notifications", notif.id), {
+      type: notif.type,
+      title: notif.title.slice(0, 200),
+      message: notif.message.slice(0, 1000),
+      meta: notif.meta || {},
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn("Could not persist admin notification to Firestore:", err);
+  }
+}
+
+export function subscribeAdminNotificationsFromFirestore(
+  onUpdate: (items: StoreAdminNotification[]) => void
+): () => void {
+  const q = query(
+    collection(db, "admin_notifications"),
+    orderBy("createdAt", "desc"),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: StoreAdminNotification[] = snapshot.docs.map((snap) => {
+        const data = snap.data() as Record<string, any>;
+        const createdIso =
+          data.createdAt?.toDate?.()?.toISOString?.() ||
+          (typeof data.createdAt === "string" ? data.createdAt : new Date().toISOString());
+        return {
+          id: snap.id,
+          type: data.type === "book_order" ? "book_order" : "ticket",
+          title: String(data.title || ""),
+          message: String(data.message || ""),
+          meta: (data.meta && typeof data.meta === "object" ? data.meta : {}) as Record<string, string | number | undefined>,
+          read: Boolean(data.read),
+          createdAt: createdIso,
+        };
+      });
+      onUpdate(items);
+    },
+    (err) => {
+      console.warn("Admin notifications Firestore listener warning:", err);
+    }
+  );
+}
+
+export async function markAdminNotificationReadInFirestore(id: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, "admin_notifications", id), { read: true });
+  } catch (err) {
+    console.warn("Could not mark admin notification read in Firestore:", err);
+  }
+}
+
+export async function markAllAdminNotificationsReadInFirestore(): Promise<void> {
+  try {
+    const snap = await getDocs(query(collection(db, "admin_notifications"), limit(200)));
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => {
+      if (!d.data()?.read) batch.update(d.ref, { read: true });
+    });
+    await batch.commit();
+  } catch (err) {
+    console.warn("Could not mark all admin notifications read in Firestore:", err);
+  }
+}
+
+export async function clearAdminNotificationsInFirestore(): Promise<void> {
+  try {
+    const snap = await getDocs(query(collection(db, "admin_notifications"), limit(200)));
+    await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+  } catch (err) {
+    console.warn("Could not clear admin notifications in Firestore:", err);
+  }
+}
+
 /**
- * عند فتح تذكرة جديدة: يضيف إشعاراً داخل التطبيق ويرسل إيميل للمالكين فقط (بدون تيليجرام).
+ * عند فتح تذكرة جديدة: يضيف إشعاراً داخل التطبيق وفي Firestore ويرسل إيميل للمالكين فقط (بدون تيليجرام).
  */
 export async function notifyNewTicketCreated(
   ticket: NewTicketNotificationInput,
@@ -289,6 +392,7 @@ export async function notifyNewTicketCreated(
     message: `فتح العميل (${emailLabel}) التذكرة رقم ${ticket.id}: ${ticket.issue}`,
     meta: { ticketId: ticket.id, customerEmail: emailLabel },
   });
+  void persistAdminNotificationToFirestore(notif);
 
   if (ownerNotifyEndpoint && ownerNotifyEndpoint !== "/api/notifications/owner-email") {
     try {
@@ -347,6 +451,7 @@ export async function notifyNewBookOrderPending(
       currency: order.currency,
     },
   });
+  void persistAdminNotificationToFirestore(notif);
 
   await sendNewBookOrderEmailToOwners(
     {

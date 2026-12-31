@@ -4,7 +4,7 @@ import { Order, Language, Book, BookPackage, AppNotification, Review, Coupon, Co
 import { getCouponAudienceLabel } from "../utils/couponValidation";
 import { translations } from "../translations";
 import { db, auth, handleFirestoreError, OperationType } from "../lib/firebase";
-import { collection, query, onSnapshot, doc, updateDoc, orderBy, serverTimestamp, getDoc, setDoc, getDocs, deleteDoc, addDoc, deleteField, limit } from "firebase/firestore";
+import { collection, query, where, onSnapshot, doc, updateDoc, orderBy, serverTimestamp, getDoc, setDoc, getDocs, deleteDoc, addDoc, deleteField, limit, runTransaction, arrayUnion } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
 import { AdminPackagesTab } from "./AdminPackagesTab";
 import { useFirebase } from "../context/FirebaseContext";
@@ -21,11 +21,10 @@ import AdminTicketsTab, {
   readStoredSupportTickets,
 } from "./AdminTicketsTab";
 import {
-  ADMIN_NOTIFICATIONS_UPDATED_EVENT,
   StoreAdminNotification,
-  getAdminNotifications,
   sendOfferEmailToAllCustomers,
   sendOrderApprovedEmailToCustomer,
+  subscribeAdminNotificationsFromFirestore,
 } from "../utils/adminNotifications";
 import AdminNotificationsPanel from "./AdminNotificationsPanel";
 import { STORE_SHARE_URL, resolveStoreSiteUrl } from "../utils/storeShareUrl";
@@ -38,6 +37,7 @@ import {
   isFounderEmail,
   isManagerEmail,
   isPermanentAdminEmail,
+  canGrantAdditionalAdmin,
 } from "../utils/roleAndBanGuard";
 import {
   BanType,
@@ -46,61 +46,28 @@ import {
 } from "../utils/usersBanControls";
 import { RESPONSIVE_SIZES, sizeClass } from "../utils/responsiveSizingConfig";
 import {
-  AdminPromotionAlert,
   CodeSnippetRecord,
-  PromotedAdminEntry,
   deleteCodeSnippet,
   ensureDefaultCodeSnippets,
-  getAdminPromotionAlerts,
-  getPromotedAdminsList,
-  markAdminAlertRead,
-  markAllAdminAlertsRead,
   reloadLatestBuiltInSnippets,
-  removePromotedAdmin,
   saveCodeSnippet,
   validateCodeSnippet,
 } from "../utils/adminSessionCodeAndAlerts";
-import adminSessionCodeAndAlertsRaw from "../utils/adminSessionCodeAndAlerts.ts?raw";
-import roleAndBanGuardRaw from "../utils/roleAndBanGuard.ts?raw";
-import responsiveSizingConfigRaw from "../utils/responsiveSizingConfig.ts?raw";
-import productCleanerRaw from "../utils/productCleaner.ts?raw";
-import usersBanControlsRaw from "../utils/usersBanControls.ts?raw";
 
 const BUILT_IN_CODE_SNIPPETS = [
-  {
-    id: "code-admin-session-alerts",
-    title: "نظام رمز الأدمن والتنبيهات والأكواد",
-    filePath: "src/utils/adminSessionCodeAndAlerts.ts",
-    description: "التحكم في الترقية بالرمز، تنبيهات المؤسس والمدير، وتنظيف الجلسة عند الخروج.",
-    code: adminSessionCodeAndAlertsRaw,
-  },
   {
     id: "code-role-ban-guard",
     title: "نظام الأدوار الدائمة وحماية المؤسس والمدير",
     filePath: "src/utils/roleAndBanGuard.ts",
-    description: "تحديد صلاحيات المؤسس والمدير وحماية حساباتهم من الإزالة أو الحظر.",
-    code: roleAndBanGuardRaw,
+    description: "تحديد صلاحيات المؤسس والمدير وحماية حساباتهم من الإزالة أو الحظر (تم إخفاء الكود المصدري من حزمة المتصفح لأسباب أمنية).",
+    code: "// Managed securely in repository source files.\n// Admin access is strictly limited to verified Founder and Manager emails.",
   },
   {
     id: "code-users-ban-controls",
     title: "أزرار وإجراءات حظر المستخدمين",
     filePath: "src/utils/usersBanControls.ts",
-    description: "حظر البريد الإلكتروني والجوال ومنطق صلاحيات العرض.",
-    code: usersBanControlsRaw,
-  },
-  {
-    id: "code-responsive-sizing",
-    title: "إعدادات المقاسات المتجاوبة",
-    filePath: "src/utils/responsiveSizingConfig.ts",
-    description: "ضبط أحجام الأزرار والبطاقات على الجوال واللابتوب.",
-    code: responsiveSizingConfigRaw,
-  },
-  {
-    id: "code-product-cleaner",
-    title: "تنظيف المنتجات وتعريب الأقسام",
-    filePath: "src/utils/productCleaner.ts",
-    description: "توحيد الأقسام العربية وإزالة العروض المنتهية.",
-    code: productCleanerRaw,
+    description: "حظر البريد الإلكتروني وبصمة/معرّف الجهاز ومنطق صلاحيات العرض.",
+    code: "// Managed securely in repository source files.\n// Email and device/fingerprint bans are enforced via Firestore rules.",
   },
 ];
 
@@ -139,45 +106,41 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   const [banProcessingKey, setBanProcessingKey] = useState<string | null>(null);
   const [confirmCleanProducts, setConfirmCleanProducts] = useState(false);
   const [cleaningProducts, setCleaningProducts] = useState(false);
-  const [promotedAdminsList, setPromotedAdminsList] = useState<PromotedAdminEntry[]>([]);
-  const [adminAlerts, setAdminAlerts] = useState<AdminPromotionAlert[]>([]);
   const [codeSnippets, setCodeSnippets] = useState<CodeSnippetRecord[]>([]);
   const [selectedSnippetId, setSelectedSnippetId] = useState<string>("");
   const [snippetTitle, setSnippetTitle] = useState<string>("");
   const [snippetCode, setSnippetCode] = useState<string>("");
   const [openTicketsCount, setOpenTicketsCount] = useState<number>(0);
-  const [storeAdminNotifications, setStoreAdminNotifications] = useState<StoreAdminNotification[]>(() =>
-    getAdminNotifications()
-  );
+  const [storeAdminNotifications, setStoreAdminNotifications] = useState<StoreAdminNotification[]>([]);
+  const [protectedBookFiles, setProtectedBookFiles] = useState<Record<string, string>>({});
   const [promoOfferTitle, setPromoOfferTitle] = useState<string>("");
   const [promoOfferDetails, setPromoOfferDetails] = useState<string>("");
   const [sendingPromoOffer, setSendingPromoOffer] = useState<boolean>(false);
   const [promoOfferStatus, setPromoOfferStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    const syncTicketCount = () => {
-      const list = readStoredSupportTickets();
-      const pendingCount = list.filter(
-        (t) => !String(t.adminReply || "").trim()
-      ).length;
-      setOpenTicketsCount(pendingCount);
-    };
-    const syncStoreAdminNotifications = () => {
-      setStoreAdminNotifications(getAdminNotifications());
-    };
-    syncTicketCount();
-    syncStoreAdminNotifications();
-    window.addEventListener("storage", syncTicketCount);
-    window.addEventListener(TICKETS_UPDATED_EVENT, syncTicketCount);
-    window.addEventListener("storage", syncStoreAdminNotifications);
-    window.addEventListener(ADMIN_NOTIFICATIONS_UPDATED_EVENT, syncStoreAdminNotifications);
+    if (!isOpen || !user) return;
+    const unsubscribeNotifs = subscribeAdminNotificationsFromFirestore((items) => {
+      setStoreAdminNotifications(items);
+    });
+    const ticketsQuery = query(collection(db, "tickets"), limit(100));
+    const unsubscribeTickets = onSnapshot(
+      ticketsQuery,
+      (snapshot) => {
+        const pendingCount = snapshot.docs.filter(
+          (d) => !String(d.data()?.adminReply || "").trim()
+        ).length;
+        setOpenTicketsCount(pendingCount);
+      },
+      (err) => {
+        console.warn("Could not count open tickets:", err);
+      }
+    );
     return () => {
-      window.removeEventListener("storage", syncTicketCount);
-      window.removeEventListener(TICKETS_UPDATED_EVENT, syncTicketCount);
-      window.removeEventListener("storage", syncStoreAdminNotifications);
-      window.removeEventListener(ADMIN_NOTIFICATIONS_UPDATED_EVENT, syncStoreAdminNotifications);
+      unsubscribeNotifs();
+      unsubscribeTickets();
     };
-  }, [isOpen]);
+  }, [isOpen, user?.email]);
 
   const hasActiveOffers = books.some(b => !!b.originalPrice || normalizeCategoryKey(b.category) === "offers");
 
@@ -230,20 +193,17 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     const storedSocial = readStoredSocialLinks();
     return {
       whatsapp: "+966582066500",
-      email: "albladymsm@gmail.com",
       snapchat: storedSocial.snapchat,
       instagram: storedSocial.instagram,
       tiktok: storedSocial.tiktok,
       telegram: storedSocial.telegram,
       youtube: storedSocial.youtube,
-      adminCode: "",
       siteUrl: STORE_SHARE_URL,
       googleVerification: "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
       bingVerification: "",
       pinterestVerification: ""
     };
   });
-  const [currentAdminCode, setCurrentAdminCode] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [editUrl, setEditUrl] = useState("");
   const [editCoverImage, setEditCoverImage] = useState("");
@@ -313,23 +273,33 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         bannedAt: updatedTarget.bannedAt ?? null,
       });
 
-      if (banType === "device" && targetUser.deviceId) {
-        const deviceRef = doc(db, "banned_devices", targetUser.deviceId);
-        if (!unban) {
-          await setDoc(deviceRef, {
-            deviceId: targetUser.deviceId,
-            userId: targetUser.uid,
-            userEmail: String(targetUser.email || "").toLowerCase(),
-            bannedBy: String(user?.email || "").toLowerCase(),
-            banned: true,
-            bannedAt: new Date().toISOString(),
-          });
-        } else {
-          await deleteDoc(deviceRef);
+      if (banType === "device") {
+        const deviceEntries: Array<{ id: string; kind: "device_id" | "fingerprint" }> = [];
+        if (targetUser.deviceId) {
+          deviceEntries.push({ id: targetUser.deviceId, kind: "device_id" });
         }
+        if (targetUser.deviceFingerprint && targetUser.deviceFingerprint !== targetUser.deviceId) {
+          deviceEntries.push({ id: targetUser.deviceFingerprint, kind: "fingerprint" });
+        }
+        const bannedAtIso = new Date().toISOString();
+        await Promise.all(
+          deviceEntries.map(({ id, kind }) => {
+            const deviceRef = doc(db, "banned_devices", id);
+            if (!unban) {
+              return setDoc(deviceRef, {
+                deviceId: id,
+                userId: targetUser.uid,
+                banned: true,
+                bannedAt: bannedAtIso,
+                kind,
+              });
+            }
+            return deleteDoc(deviceRef);
+          })
+        );
       }
 
-      showToast(result.message, "success");
+      showToast(result.message, result.missingDeviceIdentifiers ? "info" : "success");
       setConfirmBanTarget(null);
     } catch (error) {
       setAllUsers(prevUsers);
@@ -511,10 +481,70 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   };
 
   useEffect(() => {
+    if (!isOpen || !isFounderEmail(user?.email)) return;
+    const migrateLegacyAdminGrantTimestamps = async () => {
+      const snapshot = await getDocs(collection(db, "admins"));
+      await Promise.all(snapshot.docs.map((adminDoc) => {
+        if (adminDoc.id === user?.uid) return Promise.resolve();
+        const data = adminDoc.data();
+        if (String(data.email || "").toLowerCase() === "bjh788822@gmail.com") return Promise.resolve();
+        if (data.grantedAt) return Promise.resolve();
+        return updateDoc(doc(db, "admins", adminDoc.id), {
+          grantedAt: data.createdAt || serverTimestamp(),
+        });
+      }));
+    };
+    void migrateLegacyAdminGrantTimestamps().catch((error) => {
+      console.error("Legacy admin grant migration failed:", error);
+    });
+  }, [isOpen, user?.email, user?.uid]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const migrateLegacyDeviceBanRecords = async () => {
+      const snapshot = await getDocs(collection(db, "banned_devices"));
+      await Promise.all(snapshot.docs.map((deviceDoc) => {
+        const data = deviceDoc.data();
+        const userId = typeof data.userId === "string" ? data.userId : undefined;
+        const matchedUser = allUsers.find((candidate) => candidate.uid === userId) ||
+          allUsers.find((candidate) => candidate.deviceId === deviceDoc.id);
+        const resolvedUserId = userId || matchedUser?.uid;
+        if (!resolvedUserId) {
+          console.warn("Skipping legacy device-ban record without a resolvable user ID:", deviceDoc.id);
+          return Promise.resolve();
+        }
+        const safeBannedAt = typeof data.bannedAt === "string"
+          ? data.bannedAt
+          : typeof data.bannedAt?.toDate === "function"
+            ? data.bannedAt.toDate().toISOString()
+            : new Date().toISOString();
+        const safeData = {
+          deviceId: deviceDoc.id,
+          userId: resolvedUserId,
+          banned: (matchedUser && isFounderEmail(matchedUser.email)) ||
+            (!matchedUser && resolvedUserId === user?.uid && isFounderEmail(user?.email))
+            ? false
+            : data.banned === true,
+          bannedAt: safeBannedAt,
+        };
+        const alreadySafe =
+          Object.keys(data).length === 4 &&
+          data.deviceId === safeData.deviceId &&
+          data.userId === safeData.userId &&
+          data.banned === safeData.banned &&
+          data.bannedAt === safeData.bannedAt;
+        if (alreadySafe) return Promise.resolve();
+        return setDoc(doc(db, "banned_devices", deviceDoc.id), safeData);
+      }));
+    };
+    void migrateLegacyDeviceBanRecords().catch((error) => {
+      console.error("Legacy device-ban metadata migration failed:", error);
+    });
+  }, [isOpen, allUsers]);
+
+  useEffect(() => {
     if (!isOpen) return;
 
-    setPromotedAdminsList(getPromotedAdminsList());
-    setAdminAlerts(getAdminPromotionAlerts());
     const initialSnippets = ensureDefaultCodeSnippets(BUILT_IN_CODE_SNIPPETS);
     setCodeSnippets(initialSnippets);
     if (initialSnippets.length > 0) {
@@ -531,17 +561,23 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       return;
     }
 
-    // Listen to orders
+    const viewerIsFounder = isFounderEmail(user?.email);
+
+    // Listen to orders (Manager is strictly excluded from reading Founder's orders)
     const ordersRef = collection(db, "orders");
-    const qOrders = query(ordersRef, orderBy("createdAt", "desc"));
+    const qOrders = viewerIsFounder
+      ? query(ordersRef, orderBy("createdAt", "desc"))
+      : query(ordersRef, where("customerEmail", "!=", FOUNDER_EMAIL));
     const unsubscribeOrders = onSnapshot(qOrders, (snapshot) => {
-      const ordersData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Order));
+      const ordersData = snapshot.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as Order))
+        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
       setOrders(ordersData);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, "orders");
     });
 
-    // Listen to books
+    // Listen to books (public metadata) + protected book_files (admin-only download links)
     const booksRef = collection(db, "books");
     const unsubscribeBooks = onSnapshot(booksRef, (snapshot) => {
       const booksData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Book));
@@ -549,6 +585,17 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       setLoading(false);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, "books");
+    });
+
+    const unsubscribeBookFiles = onSnapshot(collection(db, "book_files"), (snapshot) => {
+      const nextFiles: Record<string, string> = {};
+      snapshot.docs.forEach((docSnap) => {
+        const url = docSnap.data()?.fileUrl;
+        if (typeof url === "string") nextFiles[docSnap.id] = url;
+      });
+      setProtectedBookFiles(nextFiles);
+    }, (error) => {
+      console.warn("Could not listen to protected book_files:", error);
     });
 
     // Listen to packages
@@ -602,9 +649,29 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
     // Listen to settings
     const settingsRef = doc(db, "settings", "site");
-    const unsubscribeSettings = onSnapshot(settingsRef, (doc) => {
-      if (doc.exists()) {
-        const data = doc.data();
+    const unsubscribeSettings = onSnapshot(settingsRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        const sensitiveSettingKeys = [
+          "email", "adminCode", "smtpPassword", "smtpPass", "smtpUser", "smtpUsername",
+          "emailPassword", "emailUser", "gmailPassword", "apiKey", "geminiApiKey",
+          "GEMINI_API_KEY", "GOOGLE_API_KEY", "telegramBotToken", "TELEGRAM_BOT_TOKEN",
+          "botToken", "BOT_ADMIN_API_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SESSION_SECRET",
+          "FIREBASE_SERVICE_ACCOUNT_JSON", "GOOGLE_SERVICE_ACCOUNT_JSON",
+          "serviceAccountJson", "privateKey", "private_key",
+        ];
+        const sensitiveSettingCleanup: Record<string, ReturnType<typeof deleteField>> = {};
+        for (const key of sensitiveSettingKeys) {
+          if (Object.prototype.hasOwnProperty.call(data, key)) {
+            sensitiveSettingCleanup[key] = deleteField();
+          }
+        }
+        if (Object.keys(sensitiveSettingCleanup).length > 0) {
+          void updateDoc(doc(db, "settings", "site"), {
+            ...sensitiveSettingCleanup,
+            updatedAt: serverTimestamp(),
+          }).catch((error) => console.error("Failed to remove sensitive site settings:", error));
+        }
         const storedSocial = readStoredSocialLinks();
         const resolvedSocial = resolveSocialLinks({
           snapchat: data.snapchat || storedSocial.snapchat || DEFAULT_SOCIAL_LINKS.snapchat,
@@ -621,37 +688,52 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         saveStoredSocialLinks(resolvedSocial, true);
         setSettings({
           whatsapp: data.whatsapp || "+966582066500",
-          email: data.email || "albladymsm@gmail.com",
           snapchat: resolvedSocial.snapchat,
           instagram: resolvedSocial.instagram,
           tiktok: resolvedSocial.tiktok,
           telegram: resolvedSocial.telegram,
           youtube: resolvedSocial.youtube,
-          adminCode: data.adminCode || "",
           siteUrl: resolveStoreSiteUrl(data.siteUrl),
           googleVerification: data.googleVerification || "_Crt8g7fzHPKwyhx0Tp0Mx9R_zgSIFH1gwA1QXifEUg",
           bingVerification: data.bingVerification || "",
           pinterestVerification: data.pinterestVerification || ""
         });
-        setCurrentAdminCode(data.adminCode || "");
       }
     });
 
-    // Listen to authorized admins
-    const adminsRef = collection(db, "admins");
-    const qAdmins = query(adminsRef, orderBy("grantedAt", "desc"));
-    const unsubscribeAdmins = onSnapshot(qAdmins, (snapshot) => {
-      const adminsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      setAuthorizedAdmins(adminsData);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, "admins");
-    });
+    // Only the Founder sees all admin records; Manager is strictly blocked from reading Founder's record
+    let unsubscribeAdmins = () => {};
+    if (viewerIsFounder) {
+      const adminsRef = collection(db, "admins");
+      const qAdmins = query(adminsRef, orderBy("grantedAt", "desc"));
+      unsubscribeAdmins = onSnapshot(qAdmins, (snapshot) => {
+        const adminsData = snapshot.docs.map((adminDoc) => ({ id: adminDoc.id, ...adminDoc.data() }));
+        setAuthorizedAdmins(adminsData);
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, "admins");
+      });
+    } else if (isManagerEmail(user?.email)) {
+      const adminsRef = collection(db, "admins");
+      const qAdmins = query(adminsRef, where("email", "!=", FOUNDER_EMAIL));
+      unsubscribeAdmins = onSnapshot(qAdmins, (snapshot) => {
+        const adminsData = snapshot.docs.map((adminDoc) => ({ id: adminDoc.id, ...adminDoc.data() }));
+        setAuthorizedAdmins(adminsData);
+      }, (error) => {
+        console.warn("Admins list limited for manager:", error);
+      });
+    } else {
+      setAuthorizedAdmins([]);
+    }
 
-    // Listen to all users
+    // Listen to users (Manager is strictly excluded from reading Founder's private user document)
     const usersRef = collection(db, "users");
-    const qUsers = query(usersRef, orderBy("email", "asc"));
+    const qUsers = viewerIsFounder
+      ? query(usersRef, orderBy("email", "asc"))
+      : query(usersRef, where("email", "!=", FOUNDER_EMAIL));
     const unsubscribeUsers = onSnapshot(qUsers, (snapshot) => {
-      const usersData = snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile));
+      const usersData = snapshot.docs
+        .map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile))
+        .sort((a, b) => String(a.email || "").localeCompare(String(b.email || "")));
       setAllUsers(enforcePermanentAdmins(usersData));
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, "users");
@@ -660,6 +742,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     return () => {
       unsubscribeOrders();
       unsubscribeBooks();
+      unsubscribeBookFiles();
       unsubscribePackages();
       unsubscribeReviews();
       unsubscribeCoupons();
@@ -721,31 +804,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         subscriptionLink: deleteField(),
         updatedAt: serverTimestamp()
       }, { merge: true });
-
-      // Handle Admin Registration Code logic
-      if (settings.adminCode !== currentAdminCode) {
-        // If old code exists, delete its registration document
-        if (currentAdminCode) {
-          try {
-            await deleteDoc(doc(db, "admin_registration", currentAdminCode));
-          } catch (err) {
-            console.error("Error deleting old admin code:", err);
-          }
-        }
-
-        // Create new registration document if code is set
-        if (settings.adminCode) {
-          try {
-            await setDoc(doc(db, "admin_registration", settings.adminCode), {
-              active: true,
-              createdAt: serverTimestamp()
-            });
-          } catch (err) {
-            console.error("Error creating new admin registration doc:", err);
-          }
-        }
-        setCurrentAdminCode(settings.adminCode);
-      }
 
       showToast(language === 'ar' ? 'تم حفظ الإعدادات' : 'Settings saved', 'success');
     } catch (error) {
@@ -852,6 +910,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
     try {
       await deleteDoc(doc(db, "books", bookId));
+      await deleteDoc(doc(db, "book_files", bookId)).catch(() => {});
       showToast(language === "ar" ? "تم حذف الكتاب نهائياً" : "Book deleted permanently", "success");
     } catch (error) {
       setBooks(prevBooks);
@@ -953,11 +1012,17 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         coverImage: finalCoverImage,
         price: Number(editPrice),
         category: editCategory,
-        fileUrl: finalUrl,
+        fileUrl: deleteField(),
         openInBrowser: editOpenInBrowser,
         unlimitedAccess: editUnlimitedAccess,
         description: trimmedDescription,
         updatedAt: serverTimestamp()
+      });
+      await setDoc(doc(db, "book_files", bookId), {
+        fileUrl: finalUrl,
+        openInBrowser: editOpenInBrowser,
+        unlimitedAccess: editUnlimitedAccess,
+        updatedAt: serverTimestamp(),
       });
       showToast(language === 'ar' ? 'تم تحديث البيانات بنجاح' : 'Data updated successfully', 'success');
       setEditingBookId(null);
@@ -1067,10 +1132,15 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         price: parsedPrice,
         description: trimmedDescription,
         coverImage: finalCoverImage,
-        fileUrl: finalFileUrl,
         openInBrowser: newBookForm.openInBrowser,
         unlimitedAccess: newBookForm.unlimitedAccess,
         isLuxury: false,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, "book_files", newBookId), {
+        fileUrl: finalFileUrl,
+        openInBrowser: newBookForm.openInBrowser,
+        unlimitedAccess: newBookForm.unlimitedAccess,
         updatedAt: serverTimestamp(),
       });
 
@@ -1118,26 +1188,34 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     try {
       const orderRef = doc(db, "orders", orderId);
       const approvedAtIso = new Date().toISOString();
-      await updateDoc(orderRef, { 
-        status,
-        ...(status === "approved" ? { approvedAt: approvedAtIso } : {}),
-        updatedAt: serverTimestamp()
-      });
+
+      if (status === "approved" && targetOrder) {
+        const userRef = doc(db, "users", targetOrder.userId);
+        await runTransaction(db, async (tx) => {
+          const userSnap = await tx.get(userRef);
+          tx.update(orderRef, {
+            status: "approved",
+            approvedAt: approvedAtIso,
+            updatedAt: serverTimestamp(),
+          });
+          if (userSnap.exists()) {
+            const bookIdsToGrant = Array.isArray(targetOrder.bookIds) ? targetOrder.bookIds : [];
+            if (bookIdsToGrant.length > 0) {
+              tx.update(userRef, {
+                ownedBookIds: arrayUnion(...bookIdsToGrant),
+              });
+            }
+          }
+        });
+      } else {
+        await updateDoc(orderRef, {
+          status,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       if (status === 'approved') {
         if (targetOrder) {
-          const userRef = doc(db, "users", targetOrder.userId);
-          const userSnap = await getDoc(userRef);
-          if (userSnap.exists()) {
-            const userData = userSnap.data();
-            const currentOwned = userData.ownedBookIds || [];
-            const existingBookIdsInOrder = targetOrder.bookIds.filter(id => books.some(b => b.id === id));
-            const newOwned = Array.from(new Set([...currentOwned, ...existingBookIdsInOrder])).filter(id => books.some(b => b.id === id));
-            await updateDoc(userRef, {
-              ownedBookIds: newOwned
-            });
-          }
-
           const shortId = orderId.slice(-6).toUpperCase();
           sendNotification(
             targetOrder.userId,
@@ -1469,10 +1547,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
   useEffect(() => {
     if (!isOpen) return;
-    if (viewMode === "admins") {
-      setPromotedAdminsList(getPromotedAdminsList());
-      setAdminAlerts(getAdminPromotionAlerts());
-    } else if (viewMode === "code") {
+    if (viewMode === "code") {
       const synced = ensureDefaultCodeSnippets(BUILT_IN_CODE_SNIPPETS);
       setCodeSnippets(synced);
       if (synced.length > 0) {
@@ -1565,6 +1640,37 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     showToast(language === 'ar' ? 'تم حذف الكود المخصص' : 'Custom snippet deleted', 'info');
   };
 
+  const grantAdmin = async (targetUser: UserProfile) => {
+    const alreadyGranted = authorizedAdmins.some((admin) =>
+      admin.id === targetUser.uid ||
+      String(admin.email || "").trim().toLowerCase() === String(targetUser.email || "").trim().toLowerCase()
+    );
+    if (alreadyGranted) {
+      showToast(language === "ar" ? "هذا المستخدم لديه صلاحية أدمن بالفعل." : "This user is already an admin.", "info");
+      return;
+    }
+    if (!canGrantAdditionalAdmin(user?.email, targetUser.email, targetUser.uid, false)) {
+      showToast(language === "ar" ? "المؤسس فقط يستطيع منح صلاحية لمستخدم عادي." : "Only the Founder can grant access to an ordinary user.", "error");
+      return;
+    }
+
+    setProcessingId(targetUser.uid);
+    try {
+      await setDoc(doc(db, "admins", targetUser.uid), {
+        email: String(targetUser.email || "").trim().toLowerCase(),
+        role: "admin",
+        createdAt: serverTimestamp(),
+        grantedAt: serverTimestamp(),
+      });
+      showToast(language === "ar" ? "تم منح صلاحية الأدمن بنجاح." : "Admin access granted.", "success");
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, "admins");
+      showToast(language === "ar" ? "تعذر منح صلاحية الأدمن." : "Could not grant admin access.", "error");
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   const revokeAdmin = async (adminId: string, adminEmail?: string) => {
     if (!isFounderEmail(user?.email)) {
       showToast(language === 'ar' ? 'عذراً، المؤسس فقط يمكنه سحب الصلاحيات' : 'Only the Founder can revoke admin access', 'error');
@@ -1577,15 +1683,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
     setProcessingId(adminId);
     try {
-      const localRes = removePromotedAdmin({
-        actorEmail: user?.email,
-        targetEmail: adminEmail,
-        targetId: adminId,
-      });
-      if (localRes.list) {
-        setPromotedAdminsList(localRes.list);
-      }
-
       const normTarget = String(adminEmail || "").trim().toLowerCase();
       const matchingFirestoreAdmins = authorizedAdmins.filter(
         (a) => a.id === adminId || (normTarget && String(a.email || "").trim().toLowerCase() === normTarget)
@@ -1610,9 +1707,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     }
   };
 
-  const unreadPromotionAlertsCount = isPermanentAdminEmail(user?.email)
-    ? adminAlerts.filter((a) => !(a.readBy || []).includes(String(user?.email || "").trim().toLowerCase())).length
-    : 0;
+  const unreadPromotionAlertsCount = 0;
   const unreadStoreNotificationsCount = storeAdminNotifications.filter((n) => !n.read).length;
 
   if (!isOpen) return null;
@@ -2625,7 +2720,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                               onClick={() => {
                                 setEditingBookId(book.id);
                                 setBookToDelete(null);
-                                setEditUrl(book.fileUrl || "");
+                                setEditUrl(protectedBookFiles[book.id] ?? book.fileUrl ?? "");
                                 setEditCoverImage(book.coverImage || "");
                                 setEditPrice(book.price);
                                 setEditCategory(translateCategoryToArabic(book.category));
@@ -2800,7 +2895,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                               </div>
                               <div className="px-3 py-1 bg-white/5 rounded-lg border border-white/5">
                                 <span className="text-white/20 uppercase font-bold mr-2">{language === 'ar' ? 'الرابط:' : 'Link:'}</span>
-                                <span className="text-white/60 truncate max-w-[150px] inline-block align-bottom">{book.fileUrl ? (language === 'ar' ? 'متوفر' : 'Available') : (language === 'ar' ? 'غير متوفر' : 'Not set')}</span>
+                                <span className="text-white/60 truncate max-w-[150px] inline-block align-bottom">{(protectedBookFiles[book.id] || book.fileUrl) ? (language === 'ar' ? 'محمي ومتوفر' : 'Protected & Available') : (language === 'ar' ? 'غير متوفر' : 'Not set')}</span>
                               </div>
                               <div className="px-3 py-1 bg-white/5 rounded-lg border border-white/5">
                                 <span className="text-white/20 uppercase font-bold mr-2">{language === 'ar' ? 'التصنيف:' : 'Category:'}</span>
@@ -3540,113 +3635,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
             </div>
           ) : viewMode === 'settings' ? (
             <div className="max-w-2xl mx-auto space-y-8 pb-10">
-               <div className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-6">
-                 <div className="flex items-center gap-3 mb-2">
-                   <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-400">
-                     <Search size={18} />
-                   </div>
-                   <h3 className="text-lg font-black text-white">{language === 'ar' ? 'تحسين محركات البحث والتوثيق' : 'SEO & Site Verification'}</h3>
-                 </div>
-
-                 <div className="grid gap-4">
-                   <div className="space-y-2">
-                     <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'رابط الموقع الرئيسي (Canonical URL)' : 'Canonical Site URL'}</label>
-                     <input 
-                       type="text"
-                       value={settings.siteUrl}
-                       onChange={(e) => setSettings({...settings, siteUrl: e.target.value})}
-                       className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                       placeholder="https://yourdomain.com"
-                     />
-                   </div>
-
-                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                     <div className="space-y-2">
-                       <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'كود توثيق قوقل (Search Console)' : 'Google Site Verification'}</label>
-                       <input 
-                         type="text"
-                         value={settings.googleVerification}
-                         onChange={(e) => setSettings({...settings, googleVerification: e.target.value})}
-                         className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                       />
-                     </div>
-                     <div className="space-y-2">
-                       <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'كود توثيق بينج (Bing)' : 'Bing Site Verification'}</label>
-                       <input 
-                         type="text"
-                         value={settings.bingVerification}
-                         onChange={(e) => setSettings({...settings, bingVerification: e.target.value})}
-                         className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                       />
-                     </div>
-                   </div>
-
-                   <div className="space-y-2">
-                     <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'كود توثيق بنترست (Pinterest)' : 'Pinterest Verification'}</label>
-                     <input 
-                       type="text"
-                       value={settings.pinterestVerification}
-                       onChange={(e) => setSettings({...settings, pinterestVerification: e.target.value})}
-                       className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                     />
-                   </div>
-                 </div>
-               </div>
-
-               <div className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-6">
-                  <div className="flex items-center gap-3 mb-2">
-                    <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-400">
-                      <MessageSquare size={18} />
-                    </div>
-                    <h3 className="text-lg font-black text-white">{language === 'ar' ? 'روابط التواصل' : 'Contact Links'}</h3>
-                  </div>
-
-                 <div className="grid gap-4">
-                   <div className="space-y-2">
-                     <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'رقم الواتساب (مع رمز الدولة)' : 'WhatsApp Number (with country code)'}</label>
-                     <input 
-                       type="text"
-                       value={settings.whatsapp}
-                       onChange={(e) => setSettings({...settings, whatsapp: e.target.value})}
-                       className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                       placeholder="+966..."
-                     />
-                   </div>
-
-                   <div className="space-y-2">
-                     <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'البريد الإلكتروني' : 'Support Email'}</label>
-                     <input 
-                       type="email"
-                       value={settings.email}
-                       onChange={(e) => setSettings({...settings, email: e.target.value})}
-                       className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                     />
-                   </div>
-                 </div>
-              </div>
-
-              <div className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-6">
-                <div className="flex items-center gap-3 mb-2">
-                  <div className="w-8 h-8 rounded-lg bg-red-500/10 flex items-center justify-center text-red-500">
-                    <ShieldCheck size={18} />
-                  </div>
-                  <h3 className="text-lg font-black text-white">{language === 'ar' ? 'التحكم في الوصول' : 'Access Control'}</h3>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-[10px] font-black text-white/20 uppercase tracking-widest">{language === 'ar' ? 'رمز التسجيل كادمن' : 'Admin Registration Code'}</label>
-                  <p className="text-[9px] text-white/30 italic mb-2">{language === 'ar' ? 'هذا الرمز يستخدمه المستخدمون العاديون لترقية حساباتهم إلى أدمن.' : 'This code is used by regular users to upgrade their accounts to admin.'}</p>
-                  <input 
-                    type="text"
-                    value={settings.adminCode}
-                    onChange={(e) => setSettings({...settings, adminCode: e.target.value})}
-                    className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:border-emerald-500/50 outline-none"
-                    placeholder="e.g. ADMIN_SECRET_2024"
-                  />
-                </div>
-              </div>
-
-              <div dir={language === 'ar' ? 'rtl' : 'ltr'} className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-4">
+               <div dir={language === 'ar' ? 'rtl' : 'ltr'} className="bg-white/[0.02] border border-white/10 rounded-[2rem] p-8 space-y-4">
                  <div className="flex items-center gap-3 mb-2">
                    <div className="w-8 h-8 rounded-lg bg-yellow-500/10 flex items-center justify-center text-yellow-500">
                      <Star size={18} />
@@ -3757,7 +3746,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                <div className={`bg-white/5 border border-white/5 space-y-4 ${sizeClass(RESPONSIVE_SIZES.adminPanel.cardMobile, RESPONSIVE_SIZES.adminPanel.cardDesktop)}`}>
                  <div>
                     <h3 className="text-lg md:text-xl font-black text-white">{language === 'ar' ? 'إدارة المسؤولين' : 'Authorized Admins'}</h3>
-                    <p className="text-xs md:text-sm text-white/40">{language === 'ar' ? 'قائمة المسؤولين الدائمين والمترقّين برمز الأدمن (تنتهي صلاحيتهم عند تسجيل الخروج أو الحذف).' : 'Permanent and secret-code promoted administrators.'}</p>
+                    <p className="text-xs md:text-sm text-white/40">{language === 'ar' ? 'قائمة المسؤولين الدائمين والمسؤولين الإضافيين الذين منحهم المؤسس الصلاحية.' : 'Permanent administrators and additional administrators explicitly granted by the Founder.'}</p>
                  </div>
                  <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-xs text-indigo-200 leading-relaxed space-y-1">
                    <p className="font-bold">
@@ -3773,72 +3762,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                  </div>
                </div>
 
-               {isPermanentAdminEmail(user?.email) && (
-                 <div className={`bg-amber-500/[0.04] border border-amber-500/25 space-y-3 ${sizeClass(RESPONSIVE_SIZES.adminPanel.cardMobile, RESPONSIVE_SIZES.adminPanel.cardDesktop)}`}>
-                   <div className="flex flex-wrap items-center justify-between gap-2">
-                     <div className="flex items-center gap-2">
-                       <Bell size={16} className="text-amber-400" />
-                       <h4 className="text-sm font-black text-white">
-                         {language === 'ar' ? 'تنبيهات دخول الأدمن بالرمز' : 'Secret-Code Admin Alerts'}
-                       </h4>
-                       {unreadPromotionAlertsCount > 0 && (
-                         <span className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-black tabular-nums">
-                           {unreadPromotionAlertsCount} {language === 'ar' ? 'جديد' : 'new'}
-                         </span>
-                       )}
-                     </div>
-                     {adminAlerts.length > 0 && unreadPromotionAlertsCount > 0 && (
-                       <button
-                         type="button"
-                         onClick={() => setAdminAlerts(markAllAdminAlertsRead(user?.email))}
-                         className="px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold hover:bg-amber-500/25 transition-all cursor-pointer"
-                       >
-                         {language === 'ar' ? 'تحديد الكل كمقروء' : 'Mark All Read'}
-                       </button>
-                     )}
-                   </div>
-
-                   {adminAlerts.length === 0 ? (
-                     <p className="text-xs text-white/40">
-                       {language === 'ar' ? 'لا توجد تنبيهات تفعيل بالرمز حتى الآن.' : 'No secret-code promotion alerts yet.'}
-                     </p>
-                   ) : (
-                     <div className="space-y-2 max-h-56 overflow-y-auto no-scrollbar">
-                       {adminAlerts.map((alertItem) => {
-                         const reader = String(user?.email || "").trim().toLowerCase();
-                         const isRead = reader ? (alertItem.readBy || []).includes(reader) : true;
-                         return (
-                           <div
-                             key={alertItem.id}
-                             className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                               isRead
-                                 ? 'bg-white/[0.02] border-white/10 text-white/60'
-                                 : 'bg-amber-500/10 border-amber-500/35 text-white'
-                             }`}
-                           >
-                             <div className="min-w-0 space-y-0.5">
-                               <p className="text-xs font-bold leading-relaxed break-words">{alertItem.message}</p>
-                               <p className="text-[10px] text-white/40 tabular-nums">
-                                 {new Date(alertItem.createdAt).toLocaleString(language === 'ar' ? 'ar-SA' : 'en-US')}
-                               </p>
-                             </div>
-                             {!isRead && (
-                               <button
-                                 type="button"
-                                 onClick={() => setAdminAlerts(markAdminAlertRead(alertItem.id, user?.email))}
-                                 className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-black text-amber-300 shrink-0 cursor-pointer"
-                               >
-                                 {language === 'ar' ? 'تحديد كمقروء' : 'Mark Read'}
-                               </button>
-                             )}
-                           </div>
-                         );
-                       })}
-                     </div>
-                   )}
-                 </div>
-               )}
-
                <div className="grid gap-3 md:gap-4">
                   {(() => {
                     const mergedAdmins: any[] = [...authorizedAdmins];
@@ -3846,19 +3769,6 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                       const norm = String(email || "").trim().toLowerCase();
                       return Boolean(norm) && mergedAdmins.some((a) => String(a.email || "").trim().toLowerCase() === norm);
                     };
-
-                    for (const promoted of promotedAdminsList) {
-                      if (!mergedAdmins.some((a) => a.id === promoted.id) && !hasEmail(promoted.email)) {
-                        mergedAdmins.push({
-                          id: promoted.id,
-                          email: promoted.email,
-                          name: promoted.name,
-                          promotedAt: promoted.promotedAt,
-                          isSessionOnly: promoted.isSessionOnly,
-                          isPermanent: promoted.isPermanent,
-                        });
-                      }
-                    }
 
                     const hasFounder = mergedAdmins.some((a) => isFounderEmail(a.email));
                     const hasManager = mergedAdmins.some((a) => isManagerEmail(a.email));
@@ -4185,6 +4095,20 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                                </div>
 
                                <div className="flex flex-col items-end justify-center lg:w-auto shrink-0 gap-1.5">
+                                  {canGrantAdditionalAdmin(
+                                    user?.email,
+                                    targetUser.email,
+                                    isPendingAccount ? undefined : targetUser.uid,
+                                    authorizedAdmins.some((admin) => admin.id === targetUser.uid)
+                                  ) && (
+                                      <button
+                                        onClick={() => void grantAdmin(targetUser)}
+                                        disabled={processingId === targetUser.uid}
+                                        className="px-3 py-2 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-[11px] font-black hover:bg-indigo-500/25 disabled:opacity-50"
+                                      >
+                                        {language === "ar" ? "منح صلاحية أدمن" : "Grant Admin"}
+                                      </button>
+                                    )}
                                   {isPendingAccount ? (
                                     <span className={`${sizeClass(RESPONSIVE_SIZES.adminPanel.badgeMobile, RESPONSIVE_SIZES.adminPanel.badgeDesktop)} bg-white/5 border border-white/10 text-white/50 font-bold flex items-center gap-1.5`}>
                                       <ShieldCheck size={12} className={roleInfo.roleKey === 'founder' ? 'text-indigo-400' : 'text-amber-400'} />

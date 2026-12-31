@@ -45,6 +45,7 @@ export interface UserProfile {
   emailBanned?: boolean;
   deviceBanned?: boolean;
   deviceId?: string | null;
+  deviceFingerprint?: string | null;
   bannedAt?: string | null;
   createdAt?: any;
 }
