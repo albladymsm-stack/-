@@ -311,7 +311,8 @@ async function fetchValidCouponDiscount(
   couponCode: string,
   subtotalInCurrency: number,
   bearerToken: string,
-  userId?: string
+  userId?: string,
+  currencyRate = 1
 ): Promise<number> {
   const normalized = couponCode.trim().toUpperCase();
   if (!normalized || normalized.length > 64) return 0;
@@ -351,7 +352,7 @@ async function fetchValidCouponDiscount(
     if (fields.type === "percentage") {
       return Math.min(subtotalInCurrency, (subtotalInCurrency * couponValue) / 100);
     }
-    return Math.min(subtotalInCurrency, couponValue);
+    return Math.min(subtotalInCurrency, couponValue * currencyRate);
   } catch (error) {
     console.error("Coupon validation failed:", error);
     return 0;
@@ -362,7 +363,8 @@ async function fetchCouponForCheckout(
   couponCode: string,
   subtotalInCurrency: number,
   bearerToken: string,
-  userId: string
+  userId: string,
+  currencyRate = 1
 ): Promise<{ id: string; code: string; type: "percentage" | "fixed"; value: number; expiryDate: string; usageLimit: number; usageCount: number; active: boolean; audience: string; discount: number } | null> {
   const normalized = couponCode.trim().toUpperCase();
   if (!normalized || normalized.length > 64) return null;
@@ -396,7 +398,7 @@ async function fetchCouponForCheckout(
   if (!type || value <= 0) return null;
   const discount = type === "percentage"
     ? Math.min(subtotalInCurrency, (subtotalInCurrency * value) / 100)
-    : Math.min(subtotalInCurrency, value);
+    : Math.min(subtotalInCurrency, value * currencyRate);
 
   return {
     id: couponDoc.id,
@@ -473,10 +475,6 @@ function verifySameOriginCsrf(req: Request, res: Response, next: NextFunction) {
     } catch {
       return res.status(403).json({ error: "طلب مرفوض: مصدر غير صالح" });
     }
-  }
-
-  if (req.get("x-requested-with")) {
-    return next();
   }
 
   return res.status(403).json({ error: "طلب مرفوض: تعذر التحقق من مصدر الطلب" });
@@ -594,6 +592,7 @@ const promoOfferEmailSchema = z.object({
 const couponValidationSchema = z.object({
   code: z.string().trim().min(1).max(64),
   subtotal: z.number().finite().positive().max(1_000_000),
+  currency: z.string().trim().max(10).optional().default("SAR"),
 });
 
 const couponRedeemSchema = z.object({
@@ -854,7 +853,7 @@ async function startServer() {
           (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
         const subtotalInCurrency = packagePriceSar * currencyRate;
         const discount = couponCode
-          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken || "", req.verifiedUser?.uid)
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken || "", req.verifiedUser?.uid, currencyRate)
           : 0;
         authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
       } else if (bookIds && bookIds.length > 0) {
@@ -870,13 +869,13 @@ async function startServer() {
           (CURRENCY_CONFIG[expectedCurrency as Currency]?.rate) ?? 1;
         const subtotalInCurrency = subtotalSar * currencyRate;
         const discount = couponCode
-          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken || "", req.verifiedUser?.uid)
+          ? await fetchValidCouponDiscount(couponCode, subtotalInCurrency, req.bearerToken || "", req.verifiedUser?.uid, currencyRate)
           : 0;
         authoritativeAmount = Math.max(0, Number((subtotalInCurrency - discount).toFixed(2)));
-      } else if (typeof expectedAmount !== "number") {
+      } else {
         return res.status(400).json({
           accepted: false,
-          error: "يجب تحديد الكتب المطلوبة لحساب المبلغ الصحيح.",
+          error: "يجب تحديد الكتب أو البكج المطلوب لحساب المبلغ الصحيح من الخادم.",
         });
       }
 
@@ -912,11 +911,14 @@ async function startServer() {
       return res.status(400).json({ ok: false, error: "بيانات الكوبون غير صالحة." });
     }
     try {
+      const currencyRate =
+        (CURRENCY_CONFIG[parsed.data.currency as Currency]?.rate) ?? 1;
       const coupon = await fetchCouponForCheckout(
         parsed.data.code,
         parsed.data.subtotal,
         req.bearerToken,
-        req.verifiedUser.uid
+        req.verifiedUser.uid,
+        currencyRate
       );
       if (!coupon) return res.status(200).json({ ok: false, valid: false, error: "رمز الكوبون غير صالح أو غير متاح لهذا الحساب." });
       const { discount, ...safeCoupon } = coupon;

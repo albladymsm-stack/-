@@ -174,7 +174,62 @@ test("Firestore security rules enforce founder, manager, customer and coupon per
         });
       });
       await assertSucceeds(getDoc(doc(customerDb, "banned_devices/device-public")));
+      await assertSucceeds(getDoc(doc(customerDb, "banned_devices/device-nonexistent")));
       await assertFails(getDocs(collection(customerDb, "banned_devices")));
+    });
+
+    await t.test("Manager cannot read Founder data and users cannot spoof email", async () => {
+      await resetAndSeed();
+      const founderDb = context("founder", FOUNDER);
+      const managerDb = context("manager", MANAGER);
+      const customerDb = context("customer", "customer@example.test");
+
+      await assertFails(getDoc(doc(managerDb, "users/founder")));
+      await assertSucceeds(getDoc(doc(founderDb, "users/manager")));
+      await assertFails(updateDoc(doc(customerDb, "users/customer"), { email: FOUNDER }));
+      await assertFails(updateDoc(doc(customerDb, "users/customer"), { isBanned: true, bannedAt: "x" }));
+    });
+
+    await t.test("paid book files are protected until purchased", async () => {
+      await resetAndSeed();
+      const founderDb = context("founder", FOUNDER);
+      const customerDb = context("customer", "customer@example.test");
+
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), "book_files/book-1"), {
+          fileUrl: "https://example.test/book-1.pdf",
+          openInBrowser: false,
+          unlimitedAccess: false,
+          updatedAt: new Date(),
+        });
+      });
+
+      await assertFails(getDoc(doc(customerDb, "book_files/book-1")));
+      await assertSucceeds(getDoc(doc(founderDb, "book_files/book-1")));
+      await assertSucceeds(updateDoc(doc(founderDb, "users/customer"), { ownedBookIds: ["book-1"] }));
+      await assertSucceeds(getDoc(doc(customerDb, "book_files/book-1")));
+    });
+
+    await t.test("support tickets isolate customers and admins only can reply", async () => {
+      await resetAndSeed();
+      const managerDb = context("manager", MANAGER);
+      const customerDb = context("customer", "customer@example.test");
+      const otherDb = context("staff", STAFF);
+
+      await assertSucceeds(setDoc(doc(customerDb, "tickets/tkt-1"), {
+        id: "tkt-1",
+        userId: "customer",
+        customerEmail: "customer@example.test",
+        issue: "Need help",
+        status: "مفتوحة",
+        adminReply: "",
+        createdAt: serverTimestamp(),
+      }));
+      await assertFails(getDoc(doc(otherDb, "tickets/tkt-1")));
+      await assertSucceeds(getDoc(doc(customerDb, "tickets/tkt-1")));
+      await assertSucceeds(getDoc(doc(managerDb, "tickets/tkt-1")));
+      await assertFails(updateDoc(doc(customerDb, "tickets/tkt-1"), { adminReply: "spoofed" }));
+      await assertSucceeds(updateDoc(doc(managerDb, "tickets/tkt-1"), { adminReply: "replied", status: "تم الرد" }));
     });
   } finally {
     await env.cleanup();

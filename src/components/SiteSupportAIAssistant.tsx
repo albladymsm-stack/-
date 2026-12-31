@@ -1,11 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
+import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where } from "firebase/firestore";
+import { auth, db } from "../lib/firebase";
 import { Book, Language } from "../types";
 import { RESPONSIVE_SIZES, sizeClass } from "../utils/responsiveSizingConfig";
-import {
-  TICKETS_UPDATED_EVENT,
-  readStoredSupportTickets,
-  writeStoredSupportTickets,
-} from "./AdminTicketsTab";
 import { notifyNewTicketCreated } from "../utils/adminNotifications";
 
 export interface SupportTicket {
@@ -53,22 +50,6 @@ export default function SiteSupportAIAssistant({
   const [ticketText, setTicketText] = useState("");
   const [ticketNotice, setTicketNotice] = useState("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-
-  const [tickets, setTickets] = useState<SupportTicket[]>(() =>
-    readStoredSupportTickets()
-  );
-
-  useEffect(() => {
-    const syncTickets = () => {
-      setTickets(readStoredSupportTickets());
-    };
-    window.addEventListener("storage", syncTickets);
-    window.addEventListener(TICKETS_UPDATED_EVENT, syncTickets);
-    return () => {
-      window.removeEventListener("storage", syncTickets);
-      window.removeEventListener(TICKETS_UPDATED_EVENT, syncTickets);
-    };
-  }, []);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -390,59 +371,68 @@ export default function SiteSupportAIAssistant({
     setInput("");
   };
 
-  const handleSubmitTicket = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmitTicket = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const cleanIssue = ticketText.trim();
+    const cleanIssue = ticketText.trim().slice(0, 2000);
     if (!cleanIssue) return;
 
-    const cleanEmail = (customerEmail || "").trim().toLowerCase();
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.email) {
+      setTicketNotice("يجب تسجيل الدخول في الموقع أولاً لفتح تذكرة دعم فني.");
+      return;
+    }
+
     const todayKey = new Date().toISOString().slice(0, 10);
-    const limitKey = cleanEmail ? `store_last_ticket_date_${cleanEmail}` : "";
-
-    if (limitKey) {
-      try {
-        if (localStorage.getItem(limitKey) === todayKey) {
-          setTicketNotice(
-            "عذراً، مسموح بفتح تذكرة دعم فني واحدة فقط في اليوم الواحد لهذا البريد."
-          );
-          return;
-        }
-      } catch {
-        // ignore storage access errors
+    try {
+      const existingSnap = await getDocs(
+        query(collection(db, "tickets"), where("userId", "==", currentUser.uid), limit(20))
+      );
+      const alreadyOpenedToday = existingSnap.docs.some((d) => {
+        const created = d.data()?.createdAt?.toDate?.()?.toISOString?.() || "";
+        return created.slice(0, 10) === todayKey;
+      });
+      if (alreadyOpenedToday) {
+        setTicketNotice("عذراً، مسموح بفتح تذكرة دعم فني واحدة فقط في اليوم الواحد لهذا البريد.");
+        return;
       }
-    }
 
-    const newTicket: SupportTicket = {
-      id: "TKT-" + Math.floor(1000 + Math.random() * 9000),
-      customerEmail: (customerEmail || "").trim(),
-      customerName: (customerName || "").trim(),
-      issue: cleanIssue,
-      status: "مغلقة",
-      adminReply: "",
-      repliedAt: "",
-      createdAt: new Date().toISOString(),
-    };
+      const ticketId = `TKT-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      await setDoc(doc(db, "tickets", ticketId), {
+        id: ticketId,
+        userId: currentUser.uid,
+        customerEmail: currentUser.email,
+        customerName: (customerName || currentUser.displayName || "").trim().slice(0, 120),
+        issue: cleanIssue,
+        status: "مفتوحة",
+        adminReply: "",
+        createdAt: serverTimestamp(),
+      });
 
-    const nextTickets = [newTicket, ...tickets];
-    setTickets(nextTickets);
-    if (limitKey) {
-      try {
-        localStorage.setItem(limitKey, todayKey);
-      } catch {
-        // ignore storage access errors
+      const newTicket: SupportTicket = {
+        id: ticketId,
+        customerEmail: currentUser.email,
+        customerName: (customerName || currentUser.displayName || "").trim(),
+        issue: cleanIssue,
+        status: "مفتوحة",
+        adminReply: "",
+        repliedAt: "",
+        createdAt: new Date().toISOString(),
+      };
+
+      if (typeof onCreateTicket === "function") {
+        onCreateTicket(newTicket);
       }
-    }
-    writeStoredSupportTickets(nextTickets, true);
-    if (typeof onCreateTicket === "function") {
-      onCreateTicket(newTicket);
-    }
 
-    void notifyNewTicketCreated(newTicket);
+      void notifyNewTicketCreated(newTicket);
 
-    setTicketNotice(
-      "المشكلة سوف تنحل بعد 24 ساعة أو سوف يرد عليك صاحب المتجر."
-    );
-    setTicketText("");
+      setTicketNotice(
+        `تم إنشاء التذكرة (${ticketId}). المشكلة سوف تنحل بعد 24 ساعة أو سوف يرد عليك صاحب المتجر.`
+      );
+      setTicketText("");
+    } catch (err) {
+      console.error("Failed creating support ticket from AI assistant:", err);
+      setTicketNotice("تعذر إرسال التذكرة حالياً. يرجى المحاولة لاحقاً.");
+    }
   };
 
   const sideClass = language === "ar" ? "left-3 md:left-5" : "right-3 md:right-5";

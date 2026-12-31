@@ -138,4 +138,25 @@ describe("ban permissions and state transitions", () => {
     assert.equal(result.updatedTarget?.deviceBanned, true);
     assert.equal(result.updatedTarget?.isBanned, true);
   });
+
+  it("blocks ordinary users from banning anyone and reports missing device identifiers", () => {
+    const target = user("customer@example.com", { deviceId: null, deviceFingerprint: null });
+    const unauthorized = executeBanAction({
+      viewerEmail: "someone@example.com",
+      targetUser: target,
+      users: [target],
+      banType: "email",
+    });
+    assert.equal(unauthorized.ok, false);
+
+    const noDevice = executeBanAction({
+      viewerEmail: MANAGER_EMAIL,
+      targetUser: target,
+      users: [target],
+      banType: "device",
+    });
+    assert.equal(noDevice.ok, true);
+    assert.equal(noDevice.missingDeviceIdentifiers, true);
+    assert.equal(noDevice.updatedTarget?.deviceBanned, true);
+  });
 });

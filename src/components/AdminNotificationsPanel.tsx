@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from "react";
 import {
-  ADMIN_NOTIFICATIONS_UPDATED_EVENT,
   StoreAdminNotification,
   clearAdminNotifications,
-  getAdminNotifications,
+  clearAdminNotificationsInFirestore,
   markAdminNotificationRead,
+  markAdminNotificationReadInFirestore,
+  markAllAdminNotificationsReadInFirestore,
   markAllNotificationsRead,
+  subscribeAdminNotificationsFromFirestore,
 } from "../utils/adminNotifications";
 
 interface AdminNotificationsPanelProps {
@@ -15,28 +17,13 @@ interface AdminNotificationsPanelProps {
 export default function AdminNotificationsPanel({
   onNotificationClick,
 }: AdminNotificationsPanelProps) {
-  const [notifications, setNotifications] = useState<StoreAdminNotification[]>(
-    () => getAdminNotifications()
-  );
-
-  const refreshNotifications = () => {
-    setNotifications(getAdminNotifications());
-  };
+  const [notifications, setNotifications] = useState<StoreAdminNotification[]>([]);
 
   useEffect(() => {
-    refreshNotifications();
-    window.addEventListener("storage", refreshNotifications);
-    window.addEventListener(
-      ADMIN_NOTIFICATIONS_UPDATED_EVENT,
-      refreshNotifications
-    );
-    return () => {
-      window.removeEventListener("storage", refreshNotifications);
-      window.removeEventListener(
-        ADMIN_NOTIFICATIONS_UPDATED_EVENT,
-        refreshNotifications
-      );
-    };
+    const unsubscribe = subscribeAdminNotificationsFromFirestore((items) => {
+      setNotifications(items);
+    });
+    return () => unsubscribe();
   }, []);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -59,14 +46,20 @@ export default function AdminNotificationsPanel({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setNotifications(markAllNotificationsRead())}
+            onClick={() => {
+              markAllNotificationsRead();
+              void markAllAdminNotificationsReadInFirestore();
+            }}
             className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] cursor-pointer"
           >
             تعليم كمقروء
           </button>
           <button
             type="button"
-            onClick={() => setNotifications(clearAdminNotifications())}
+            onClick={() => {
+              clearAdminNotifications();
+              void clearAdminNotificationsInFirestore();
+            }}
             className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-[11px] text-red-300 cursor-pointer"
           >
             مسح
@@ -85,7 +78,8 @@ export default function AdminNotificationsPanel({
               key={item.id}
               onClick={() => {
                 if (!item.read) {
-                  setNotifications(markAdminNotificationRead(item.id));
+                  markAdminNotificationRead(item.id);
+                  void markAdminNotificationReadInFirestore(item.id);
                 }
                 if (typeof onNotificationClick === "function") {
                   onNotificationClick(item);

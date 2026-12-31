@@ -121,6 +121,10 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, a
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      if (!file.type || !file.type.startsWith("image/")) {
+        showToast("يرجى إرفاق ملف صورة صالح فقط (JPG, PNG, WebP).", "error");
+        return;
+      }
       if (file.size > 5 * 1024 * 1024) {
         showToast("حجم الصورة كبير جداً (الحد الأقصى 5 ميجابايت).", "error");
         return;
@@ -218,6 +222,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, a
         body: JSON.stringify({
           code: couponInput.trim().toUpperCase(),
           subtotal: convert(activePackage ? activePackage.price : total),
+          currency,
         }),
       });
       const result = await response.json().catch(() => ({}));
@@ -244,7 +249,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, a
     if (appliedCoupon.type === 'percentage') {
       return Math.min(subtotal, (subtotal * appliedCoupon.value) / 100);
     } else {
-      return Math.min(subtotal, appliedCoupon.value);
+      return Math.min(subtotal, convert(appliedCoupon.value));
     }
   };
 
@@ -591,7 +596,7 @@ export default function CheckoutModal({ isOpen, onClose, onSuccess, cartItems, a
             {step === "auth" && !user && (
               <div className="py-4 sm:py-8 flex flex-col items-center text-center space-y-6">
                 <div className="w-16 h-16 sm:w-20 sm:h-20 bg-emerald-500/10 rounded-full flex items-center justify-center text-emerald-400 border border-emerald-500/20">
-                  <LogIn size={32} sm:size={40} />
+                  <LogIn className="w-8 h-8 sm:w-10 sm:h-10" />
                 </div>
                 <div className="space-y-2">
                   <h3 className="text-xl sm:text-2xl font-black text-white">{language === 'ar' ? 'تسجيل الدخول للمتابعة' : 'Login to Continue'}</h3>

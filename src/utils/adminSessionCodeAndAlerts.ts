@@ -111,23 +111,8 @@ export function validateCodeSnippet(codeString = ""): CodeValidationResult {
     return { valid: false, error: balanceError };
   }
 
-  // 2) إذا كان الكود JavaScript خالصاً (بدون TypeScript أو JSX) نتحقق أيضاً عبر new Function
-  const looksLikeTsOrJsx =
-    /:\s*[A-Za-z_][A-Za-z0-9_<>\[\]|\s&]*(?=[=,;)\n{])|\binterface\s+\w+|\btype\s+\w+\s*=|\bas\s+[A-Z]\w*|<[A-Za-z][A-Za-z0-9.]*(\s|>|\/)/.test(
-      sanitized
-    );
-
-  if (!looksLikeTsOrJsx) {
-    try {
-      new Function(sanitized);
-    } catch (jsErr: any) {
-      return {
-        valid: false,
-        error: jsErr?.message || "خطأ في صياغة كود JavaScript.",
-      };
-    }
-  }
-
+  // التحقق الآمن الساكن من توازن الأقواس وعلامات التنصيص دون استخدام new Function
+  // حتى لا يتعارض مع سياسة أمان المحتوى (CSP) في الإنتاج.
   return {
     valid: true,
     error: null,

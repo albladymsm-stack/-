@@ -40,7 +40,7 @@ import {
 } from '../lib/firebase';
 import { UserProfile, Order, Currency, CartItem, Book, AppNotification } from '../types';
 import { FOUNDER_EMAIL, MANAGER_EMAIL, getUserRoleInfo, isFounderEmail, isPermanentAdminEmail } from '../utils/roleAndBanGuard';
-import { getOrCreateDeviceId } from '../utils/usersBanControls';
+import { getDeviceFingerprint, getOrCreateDeviceId } from '../utils/usersBanControls';
 import { handleLogoutCleanup } from '../utils/adminSessionCodeAndAlerts';
 
 interface FirebaseContextType {
@@ -84,8 +84,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [isCartLoaded, setIsCartLoaded] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [adminUid, setAdminUid] = useState<string | null>(null);
-  const [isDeviceBanned, setIsDeviceBanned] = useState(false);
+  const [isDeviceIdBanned, setIsDeviceIdBanned] = useState(false);
+  const [isFingerprintBanned, setIsFingerprintBanned] = useState(false);
   const [localDeviceId] = useState<string>(() => getOrCreateDeviceId());
+  const [localDeviceFingerprint] = useState<string>(() => getDeviceFingerprint());
+  const isDeviceBanned = isDeviceIdBanned || isFingerprintBanned;
   const lastNotifIdRef = useRef<string | null>(null);
   const creatingProfileUidRef = useRef<string | null>(null);
   const syncedAdminProfileUidRef = useRef<string | null>(null);
@@ -236,30 +239,52 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     findAdmin();
   }, [user]); // Re-run when user changes to ensure we have auth context if needed
 
-  // Listen to device-level ban status (works for signed-in users and guests)
+  // Listen to device-level ban status for BOTH random deviceId AND browser fingerprint
   useEffect(() => {
-    if (!localDeviceId) return;
-    const bannedDeviceRef = doc(db, 'banned_devices', localDeviceId);
-    const unsubscribeDeviceBan = onSnapshot(
-      bannedDeviceRef,
-      (snap) => {
-        if (snap.exists() && snap.data()?.banned !== false) {
-          setIsDeviceBanned(true);
-        } else {
-          setIsDeviceBanned(false);
-        }
-      },
-      (error) => {
-        if (isOfflineFirestoreError(error)) {
-          console.warn("Device ban listener paused while offline.");
-        } else {
-          console.error("Device ban listener error:", error);
-        }
-        setIsDeviceBanned(false);
-      }
-    );
-    return () => unsubscribeDeviceBan();
-  }, [localDeviceId]);
+    const unsubscribers: Array<() => void> = [];
+
+    if (localDeviceId) {
+      const bannedDeviceRef = doc(db, 'banned_devices', localDeviceId);
+      unsubscribers.push(
+        onSnapshot(
+          bannedDeviceRef,
+          (snap) => {
+            setIsDeviceIdBanned(Boolean(snap.exists() && snap.data()?.banned !== false));
+          },
+          (error) => {
+            if (isOfflineFirestoreError(error)) {
+              console.warn("Device ban listener paused while offline.");
+            } else {
+              console.error("Device ban listener error:", error);
+            }
+          }
+        )
+      );
+    }
+
+    if (localDeviceFingerprint && localDeviceFingerprint !== localDeviceId) {
+      const bannedFpRef = doc(db, 'banned_devices', localDeviceFingerprint);
+      unsubscribers.push(
+        onSnapshot(
+          bannedFpRef,
+          (snap) => {
+            setIsFingerprintBanned(Boolean(snap.exists() && snap.data()?.banned !== false));
+          },
+          (error) => {
+            if (isOfflineFirestoreError(error)) {
+              console.warn("Fingerprint ban listener paused while offline.");
+            } else {
+              console.error("Fingerprint ban listener error:", error);
+            }
+          }
+        )
+      );
+    }
+
+    return () => {
+      unsubscribers.forEach((unsub) => unsub());
+    };
+  }, [localDeviceId, localDeviceFingerprint]);
 
   useEffect(() => {
     // Handle email link redirect if returning from passwordless email link
@@ -330,41 +355,24 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               return;
             }
 
-            // Sync local deviceId onto user profile for device-level ban management
-            if (localDeviceId && data.deviceId !== localDeviceId && (isFounderEmail(user.email) || !data.isBanned)) {
+            // Sync local deviceId & deviceFingerprint onto user profile for strict device-level ban management
+            const needsDeviceIdSync = Boolean(localDeviceId && data.deviceId !== localDeviceId);
+            const needsFingerprintSync = Boolean(localDeviceFingerprint && data.deviceFingerprint !== localDeviceFingerprint);
+            if ((needsDeviceIdSync || needsFingerprintSync) && (isFounderEmail(user.email) || (!data.isBanned && !data.emailBanned && !data.deviceBanned))) {
               try {
-                await updateDoc(profileRef, { deviceId: localDeviceId });
+                const syncPayload: Record<string, string> = {};
+                if (needsDeviceIdSync) syncPayload.deviceId = localDeviceId;
+                if (needsFingerprintSync) syncPayload.deviceFingerprint = localDeviceFingerprint;
+                await updateDoc(profileRef, syncPayload);
               } catch (e) {
                 if (!isOfflineFirestoreError(e)) {
-                  console.error("Error syncing deviceId:", e);
+                  console.error("Error syncing device identifiers:", e);
                 }
               }
             }
 
-            // Register permanent admins (Founder & Manager) in 'admins' if not banned
-            if (roleInfo.isPermanentAdmin && (!data.isBanned || isFounderEmail(user.email))) {
-              if (syncedAdminProfileUidRef.current !== user.uid || !data.isAdmin) {
-                try {
-                  if (!data.isAdmin) {
-                    await updateDoc(profileRef, { isAdmin: true });
-                  }
-
-                  await setDoc(doc(db, 'admins', user.uid), {
-                    email: user.email,
-                    role: roleInfo.roleKey,
-                    grantedAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                  }, { merge: true });
-                  syncedAdminProfileUidRef.current = user.uid;
-                  if (isFounderEmail(user.email)) {
-                    setAdminUid(user.uid);
-                  }
-                } catch (e) {
-                  if (!isOfflineFirestoreError(e)) {
-                    console.error("Error registering admin entry:", e);
-                  }
-                }
-              }
+            if (roleInfo.isPermanentAdmin && isFounderEmail(user.email)) {
+              setAdminUid(user.uid);
             }
           } else {
             // Do NOT attempt setDoc on an offline/cache-miss snapshot — the document may already exist on the server
@@ -384,6 +392,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 emailBanned: false,
                 deviceBanned: false,
                 deviceId: localDeviceId,
+                deviceFingerprint: localDeviceFingerprint || null,
               } as UserProfile);
               return;
             }
@@ -402,6 +411,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               emailBanned: false,
               deviceBanned: false,
               deviceId: localDeviceId,
+              deviceFingerprint: localDeviceFingerprint || null,
               createdAt: serverTimestamp()
             };
             try {

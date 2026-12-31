@@ -4,7 +4,7 @@ import { Order, Language, Book, BookPackage, AppNotification, Review, Coupon, Co
 import { getCouponAudienceLabel } from "../utils/couponValidation";
 import { translations } from "../translations";
 import { db, auth, handleFirestoreError, OperationType } from "../lib/firebase";
-import { collection, query, onSnapshot, doc, updateDoc, orderBy, serverTimestamp, getDoc, setDoc, getDocs, deleteDoc, addDoc, deleteField, limit } from "firebase/firestore";
+import { collection, query, where, onSnapshot, doc, updateDoc, orderBy, serverTimestamp, getDoc, setDoc, getDocs, deleteDoc, addDoc, deleteField, limit, runTransaction, arrayUnion } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
 import { AdminPackagesTab } from "./AdminPackagesTab";
 import { useFirebase } from "../context/FirebaseContext";
@@ -21,11 +21,10 @@ import AdminTicketsTab, {
   readStoredSupportTickets,
 } from "./AdminTicketsTab";
 import {
-  ADMIN_NOTIFICATIONS_UPDATED_EVENT,
   StoreAdminNotification,
-  getAdminNotifications,
   sendOfferEmailToAllCustomers,
   sendOrderApprovedEmailToCustomer,
+  subscribeAdminNotificationsFromFirestore,
 } from "../utils/adminNotifications";
 import AdminNotificationsPanel from "./AdminNotificationsPanel";
 import { STORE_SHARE_URL, resolveStoreSiteUrl } from "../utils/storeShareUrl";
@@ -54,47 +53,21 @@ import {
   saveCodeSnippet,
   validateCodeSnippet,
 } from "../utils/adminSessionCodeAndAlerts";
-import adminSessionCodeAndAlertsRaw from "../utils/adminSessionCodeAndAlerts.ts?raw";
-import roleAndBanGuardRaw from "../utils/roleAndBanGuard.ts?raw";
-import responsiveSizingConfigRaw from "../utils/responsiveSizingConfig.ts?raw";
-import productCleanerRaw from "../utils/productCleaner.ts?raw";
-import usersBanControlsRaw from "../utils/usersBanControls.ts?raw";
 
 const BUILT_IN_CODE_SNIPPETS = [
-  {
-    id: "code-admin-session-alerts",
-    title: "نظام رمز الأدمن والتنبيهات والأكواد",
-    filePath: "src/utils/adminSessionCodeAndAlerts.ts",
-    description: "التحكم في الترقية بالرمز، تنبيهات المؤسس والمدير، وتنظيف الجلسة عند الخروج.",
-    code: adminSessionCodeAndAlertsRaw,
-  },
   {
     id: "code-role-ban-guard",
     title: "نظام الأدوار الدائمة وحماية المؤسس والمدير",
     filePath: "src/utils/roleAndBanGuard.ts",
-    description: "تحديد صلاحيات المؤسس والمدير وحماية حساباتهم من الإزالة أو الحظر.",
-    code: roleAndBanGuardRaw,
+    description: "تحديد صلاحيات المؤسس والمدير وحماية حساباتهم من الإزالة أو الحظر (تم إخفاء الكود المصدري من حزمة المتصفح لأسباب أمنية).",
+    code: "// Managed securely in repository source files.\n// Admin access is strictly limited to verified Founder and Manager emails.",
   },
   {
     id: "code-users-ban-controls",
     title: "أزرار وإجراءات حظر المستخدمين",
     filePath: "src/utils/usersBanControls.ts",
-    description: "حظر البريد الإلكتروني والجوال ومنطق صلاحيات العرض.",
-    code: usersBanControlsRaw,
-  },
-  {
-    id: "code-responsive-sizing",
-    title: "إعدادات المقاسات المتجاوبة",
-    filePath: "src/utils/responsiveSizingConfig.ts",
-    description: "ضبط أحجام الأزرار والبطاقات على الجوال واللابتوب.",
-    code: responsiveSizingConfigRaw,
-  },
-  {
-    id: "code-product-cleaner",
-    title: "تنظيف المنتجات وتعريب الأقسام",
-    filePath: "src/utils/productCleaner.ts",
-    description: "توحيد الأقسام العربية وإزالة العروض المنتهية.",
-    code: productCleanerRaw,
+    description: "حظر البريد الإلكتروني وبصمة/معرّف الجهاز ومنطق صلاحيات العرض.",
+    code: "// Managed securely in repository source files.\n// Email and device/fingerprint bans are enforced via Firestore rules.",
   },
 ];
 
@@ -138,36 +111,34 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
   const [snippetTitle, setSnippetTitle] = useState<string>("");
   const [snippetCode, setSnippetCode] = useState<string>("");
   const [openTicketsCount, setOpenTicketsCount] = useState<number>(0);
-  const [storeAdminNotifications, setStoreAdminNotifications] = useState<StoreAdminNotification[]>(() =>
-    getAdminNotifications()
-  );
+  const [storeAdminNotifications, setStoreAdminNotifications] = useState<StoreAdminNotification[]>([]);
+  const [protectedBookFiles, setProtectedBookFiles] = useState<Record<string, string>>({});
   const [promoOfferTitle, setPromoOfferTitle] = useState<string>("");
   const [promoOfferDetails, setPromoOfferDetails] = useState<string>("");
   const [sendingPromoOffer, setSendingPromoOffer] = useState<boolean>(false);
   const [promoOfferStatus, setPromoOfferStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    const syncTicketCount = () => {
-      const list = readStoredSupportTickets();
-      const pendingCount = list.filter(
-        (t) => !String(t.adminReply || "").trim()
-      ).length;
-      setOpenTicketsCount(pendingCount);
-    };
-    const syncStoreAdminNotifications = () => {
-      setStoreAdminNotifications(getAdminNotifications());
-    };
-    syncTicketCount();
-    syncStoreAdminNotifications();
-    window.addEventListener("storage", syncTicketCount);
-    window.addEventListener(TICKETS_UPDATED_EVENT, syncTicketCount);
-    window.addEventListener("storage", syncStoreAdminNotifications);
-    window.addEventListener(ADMIN_NOTIFICATIONS_UPDATED_EVENT, syncStoreAdminNotifications);
+    if (!isOpen || !user) return;
+    const unsubscribeNotifs = subscribeAdminNotificationsFromFirestore((items) => {
+      setStoreAdminNotifications(items);
+    });
+    const ticketsQuery = query(collection(db, "tickets"), limit(100));
+    const unsubscribeTickets = onSnapshot(
+      ticketsQuery,
+      (snapshot) => {
+        const pendingCount = snapshot.docs.filter(
+          (d) => !String(d.data()?.adminReply || "").trim()
+        ).length;
+        setOpenTicketsCount(pendingCount);
+      },
+      (err) => {
+        console.warn("Could not count open tickets:", err);
+      }
+    );
     return () => {
-      window.removeEventListener("storage", syncTicketCount);
-      window.removeEventListener(TICKETS_UPDATED_EVENT, syncTicketCount);
-      window.removeEventListener("storage", syncStoreAdminNotifications);
-      window.removeEventListener(ADMIN_NOTIFICATIONS_UPDATED_EVENT, syncStoreAdminNotifications);
+      unsubscribeNotifs();
+      unsubscribeTickets();
     };
   }, [isOpen, user?.email]);
 
@@ -302,21 +273,33 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         bannedAt: updatedTarget.bannedAt ?? null,
       });
 
-      if (banType === "device" && targetUser.deviceId) {
-        const deviceRef = doc(db, "banned_devices", targetUser.deviceId);
-        if (!unban) {
-          await setDoc(deviceRef, {
-            deviceId: targetUser.deviceId,
-            userId: targetUser.uid,
-            banned: true,
-            bannedAt: new Date().toISOString(),
-          });
-        } else {
-          await deleteDoc(deviceRef);
+      if (banType === "device") {
+        const deviceEntries: Array<{ id: string; kind: "device_id" | "fingerprint" }> = [];
+        if (targetUser.deviceId) {
+          deviceEntries.push({ id: targetUser.deviceId, kind: "device_id" });
         }
+        if (targetUser.deviceFingerprint && targetUser.deviceFingerprint !== targetUser.deviceId) {
+          deviceEntries.push({ id: targetUser.deviceFingerprint, kind: "fingerprint" });
+        }
+        const bannedAtIso = new Date().toISOString();
+        await Promise.all(
+          deviceEntries.map(({ id, kind }) => {
+            const deviceRef = doc(db, "banned_devices", id);
+            if (!unban) {
+              return setDoc(deviceRef, {
+                deviceId: id,
+                userId: targetUser.uid,
+                banned: true,
+                bannedAt: bannedAtIso,
+                kind,
+              });
+            }
+            return deleteDoc(deviceRef);
+          })
+        );
       }
 
-      showToast(result.message, "success");
+      showToast(result.message, result.missingDeviceIdentifiers ? "info" : "success");
       setConfirmBanTarget(null);
     } catch (error) {
       setAllUsers(prevUsers);
@@ -578,17 +561,23 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       return;
     }
 
-    // Listen to orders
+    const viewerIsFounder = isFounderEmail(user?.email);
+
+    // Listen to orders (Manager is strictly excluded from reading Founder's orders)
     const ordersRef = collection(db, "orders");
-    const qOrders = query(ordersRef, orderBy("createdAt", "desc"));
+    const qOrders = viewerIsFounder
+      ? query(ordersRef, orderBy("createdAt", "desc"))
+      : query(ordersRef, where("customerEmail", "!=", FOUNDER_EMAIL));
     const unsubscribeOrders = onSnapshot(qOrders, (snapshot) => {
-      const ordersData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Order));
+      const ordersData = snapshot.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as Order))
+        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
       setOrders(ordersData);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, "orders");
     });
 
-    // Listen to books
+    // Listen to books (public metadata) + protected book_files (admin-only download links)
     const booksRef = collection(db, "books");
     const unsubscribeBooks = onSnapshot(booksRef, (snapshot) => {
       const booksData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Book));
@@ -596,6 +585,17 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       setLoading(false);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, "books");
+    });
+
+    const unsubscribeBookFiles = onSnapshot(collection(db, "book_files"), (snapshot) => {
+      const nextFiles: Record<string, string> = {};
+      snapshot.docs.forEach((docSnap) => {
+        const url = docSnap.data()?.fileUrl;
+        if (typeof url === "string") nextFiles[docSnap.id] = url;
+      });
+      setProtectedBookFiles(nextFiles);
+    }, (error) => {
+      console.warn("Could not listen to protected book_files:", error);
     });
 
     // Listen to packages
@@ -701,9 +701,9 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       }
     });
 
-    // Only the permanent Founder and Manager may list all admin grants.
+    // Only the Founder sees all admin records; Manager is strictly blocked from reading Founder's record
     let unsubscribeAdmins = () => {};
-    if (isPermanentAdminEmail(user?.email)) {
+    if (viewerIsFounder) {
       const adminsRef = collection(db, "admins");
       const qAdmins = query(adminsRef, orderBy("grantedAt", "desc"));
       unsubscribeAdmins = onSnapshot(qAdmins, (snapshot) => {
@@ -712,15 +712,28 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
       }, (error) => {
         handleFirestoreError(error, OperationType.LIST, "admins");
       });
+    } else if (isManagerEmail(user?.email)) {
+      const adminsRef = collection(db, "admins");
+      const qAdmins = query(adminsRef, where("email", "!=", FOUNDER_EMAIL));
+      unsubscribeAdmins = onSnapshot(qAdmins, (snapshot) => {
+        const adminsData = snapshot.docs.map((adminDoc) => ({ id: adminDoc.id, ...adminDoc.data() }));
+        setAuthorizedAdmins(adminsData);
+      }, (error) => {
+        console.warn("Admins list limited for manager:", error);
+      });
     } else {
       setAuthorizedAdmins([]);
     }
 
-    // Listen to all users
+    // Listen to users (Manager is strictly excluded from reading Founder's private user document)
     const usersRef = collection(db, "users");
-    const qUsers = query(usersRef, orderBy("email", "asc"));
+    const qUsers = viewerIsFounder
+      ? query(usersRef, orderBy("email", "asc"))
+      : query(usersRef, where("email", "!=", FOUNDER_EMAIL));
     const unsubscribeUsers = onSnapshot(qUsers, (snapshot) => {
-      const usersData = snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile));
+      const usersData = snapshot.docs
+        .map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile))
+        .sort((a, b) => String(a.email || "").localeCompare(String(b.email || "")));
       setAllUsers(enforcePermanentAdmins(usersData));
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, "users");
@@ -729,6 +742,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     return () => {
       unsubscribeOrders();
       unsubscribeBooks();
+      unsubscribeBookFiles();
       unsubscribePackages();
       unsubscribeReviews();
       unsubscribeCoupons();
@@ -896,6 +910,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
 
     try {
       await deleteDoc(doc(db, "books", bookId));
+      await deleteDoc(doc(db, "book_files", bookId)).catch(() => {});
       showToast(language === "ar" ? "تم حذف الكتاب نهائياً" : "Book deleted permanently", "success");
     } catch (error) {
       setBooks(prevBooks);
@@ -997,11 +1012,17 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         coverImage: finalCoverImage,
         price: Number(editPrice),
         category: editCategory,
-        fileUrl: finalUrl,
+        fileUrl: deleteField(),
         openInBrowser: editOpenInBrowser,
         unlimitedAccess: editUnlimitedAccess,
         description: trimmedDescription,
         updatedAt: serverTimestamp()
+      });
+      await setDoc(doc(db, "book_files", bookId), {
+        fileUrl: finalUrl,
+        openInBrowser: editOpenInBrowser,
+        unlimitedAccess: editUnlimitedAccess,
+        updatedAt: serverTimestamp(),
       });
       showToast(language === 'ar' ? 'تم تحديث البيانات بنجاح' : 'Data updated successfully', 'success');
       setEditingBookId(null);
@@ -1111,10 +1132,15 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         price: parsedPrice,
         description: trimmedDescription,
         coverImage: finalCoverImage,
-        fileUrl: finalFileUrl,
         openInBrowser: newBookForm.openInBrowser,
         unlimitedAccess: newBookForm.unlimitedAccess,
         isLuxury: false,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, "book_files", newBookId), {
+        fileUrl: finalFileUrl,
+        openInBrowser: newBookForm.openInBrowser,
+        unlimitedAccess: newBookForm.unlimitedAccess,
         updatedAt: serverTimestamp(),
       });
 
@@ -1162,26 +1188,34 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
     try {
       const orderRef = doc(db, "orders", orderId);
       const approvedAtIso = new Date().toISOString();
-      await updateDoc(orderRef, { 
-        status,
-        ...(status === "approved" ? { approvedAt: approvedAtIso } : {}),
-        updatedAt: serverTimestamp()
-      });
+
+      if (status === "approved" && targetOrder) {
+        const userRef = doc(db, "users", targetOrder.userId);
+        await runTransaction(db, async (tx) => {
+          const userSnap = await tx.get(userRef);
+          tx.update(orderRef, {
+            status: "approved",
+            approvedAt: approvedAtIso,
+            updatedAt: serverTimestamp(),
+          });
+          if (userSnap.exists()) {
+            const bookIdsToGrant = Array.isArray(targetOrder.bookIds) ? targetOrder.bookIds : [];
+            if (bookIdsToGrant.length > 0) {
+              tx.update(userRef, {
+                ownedBookIds: arrayUnion(...bookIdsToGrant),
+              });
+            }
+          }
+        });
+      } else {
+        await updateDoc(orderRef, {
+          status,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       if (status === 'approved') {
         if (targetOrder) {
-          const userRef = doc(db, "users", targetOrder.userId);
-          const userSnap = await getDoc(userRef);
-          if (userSnap.exists()) {
-            const userData = userSnap.data();
-            const currentOwned = userData.ownedBookIds || [];
-            const existingBookIdsInOrder = targetOrder.bookIds.filter(id => books.some(b => b.id === id));
-            const newOwned = Array.from(new Set([...currentOwned, ...existingBookIdsInOrder])).filter(id => books.some(b => b.id === id));
-            await updateDoc(userRef, {
-              ownedBookIds: newOwned
-            });
-          }
-
           const shortId = orderId.slice(-6).toUpperCase();
           sendNotification(
             targetOrder.userId,
@@ -2686,7 +2720,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                               onClick={() => {
                                 setEditingBookId(book.id);
                                 setBookToDelete(null);
-                                setEditUrl(book.fileUrl || "");
+                                setEditUrl(protectedBookFiles[book.id] ?? book.fileUrl ?? "");
                                 setEditCoverImage(book.coverImage || "");
                                 setEditPrice(book.price);
                                 setEditCategory(translateCategoryToArabic(book.category));
@@ -2861,7 +2895,7 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
                               </div>
                               <div className="px-3 py-1 bg-white/5 rounded-lg border border-white/5">
                                 <span className="text-white/20 uppercase font-bold mr-2">{language === 'ar' ? 'الرابط:' : 'Link:'}</span>
-                                <span className="text-white/60 truncate max-w-[150px] inline-block align-bottom">{book.fileUrl ? (language === 'ar' ? 'متوفر' : 'Available') : (language === 'ar' ? 'غير متوفر' : 'Not set')}</span>
+                                <span className="text-white/60 truncate max-w-[150px] inline-block align-bottom">{(protectedBookFiles[book.id] || book.fileUrl) ? (language === 'ar' ? 'محمي ومتوفر' : 'Protected & Available') : (language === 'ar' ? 'غير متوفر' : 'Not set')}</span>
                               </div>
                               <div className="px-3 py-1 bg-white/5 rounded-lg border border-white/5">
                                 <span className="text-white/20 uppercase font-bold mr-2">{language === 'ar' ? 'التصنيف:' : 'Category:'}</span>

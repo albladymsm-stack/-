@@ -59,7 +59,7 @@ import FollowUsSection, {
   saveStoredSocialLinks,
 } from "./components/FollowUsSection";
 import { useFirebase } from "./context/FirebaseContext";
-import { collection, onSnapshot, setDoc, doc, serverTimestamp, updateDoc, query, limit } from "firebase/firestore";
+import { collection, onSnapshot, setDoc, doc, getDoc, serverTimestamp, updateDoc, query, limit } from "firebase/firestore";
 import { db, handleFirestoreError, isOfflineFirestoreError, OperationType } from "./lib/firebase";
 import { normalizeCategoryKey, translateCategory } from "./utils/productCleaner";
 import {
@@ -103,6 +103,21 @@ export default function App() {
     typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("book") : null
   );
   const [bookRatingSummaries, setBookRatingSummaries] = useState<Record<string, BookRatingSummary>>({});
+  const [ownedBookFiles, setOwnedBookFiles] = useState<Record<string, string>>({});
+
+  const getSafeHttpUrl = (raw?: string | null): string => {
+    if (!raw || typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.toString();
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  };
   const [showReviewPrompt, setShowReviewPrompt] = useState(false);
   const [autoOpenReviewForm, setAutoOpenReviewForm] = useState(false);
   const [reviewOrderId, setReviewOrderId] = useState<string | null>(null);
@@ -348,6 +363,39 @@ export default function App() {
   }, []);
 
   const displayBooks = books;
+
+  // Fetch protected download links strictly for books owned by the signed-in user
+  useEffect(() => {
+    const ownedIds: string[] = user && Array.isArray(profile?.ownedBookIds)
+      ? Array.from(new Set(profile.ownedBookIds.filter((id): id is string => typeof id === "string" && id.length > 0)))
+      : [];
+    if (!user || ownedIds.length === 0) {
+      setOwnedBookFiles({});
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      ownedIds.map(async (bid) => {
+        try {
+          const snap = await getDoc(doc(db, "book_files", bid));
+          const url = snap.exists() ? snap.data()?.fileUrl : undefined;
+          return [bid, typeof url === "string" ? url : ""] as const;
+        } catch {
+          return [bid, ""] as const;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, string> = {};
+      entries.forEach(([bid, url]) => {
+        if (url) next[bid] = url;
+      });
+      setOwnedBookFiles(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, profile?.ownedBookIds]);
 
   const packages = useMemo<BookPackage[]>(() => {
     const bookMap = new Map(displayBooks.map((b) => [b.id, b]));
@@ -1373,6 +1421,7 @@ export default function App() {
                     currentUser={
                       user
                         ? {
+                            uid: user.uid,
                             email: user.email || "",
                             name: user.displayName || "",
                           }
@@ -1538,6 +1587,7 @@ export default function App() {
                       currentUser={
                         user
                           ? {
+                              uid: user.uid,
                               email: user.email || "",
                               name: user.displayName || "",
                             }
@@ -1672,13 +1722,14 @@ export default function App() {
                                             </div>
                                           ) : (
                                             <a 
-                                              href={book.fileUrl || "#"} 
+                                              href={getSafeHttpUrl(ownedBookFiles[bookId] || book.fileUrl) || "#"} 
                                               download={book.openInBrowser ? undefined : `${book.title}.pdf`}
                                               target="_blank"
                                               rel="noopener noreferrer"
                                               className={`px-3 py-1.5 rounded-lg text-slate-950 transition-colors flex items-center gap-1.5 text-[11px] font-black ${book.openInBrowser ? 'bg-indigo-400 hover:bg-white' : 'bg-emerald-500 hover:bg-white'}`}
                                               onClick={(e) => {
-                                                if (!book.fileUrl) {
+                                                const safeUrl = getSafeHttpUrl(ownedBookFiles[bookId] || book.fileUrl);
+                                                if (!safeUrl) {
                                                   e.preventDefault();
                                                   showToast(language === 'ar' ? "ملف الكتاب غير متوفر حالياً" : "Book file not available yet", "error");
                                                 } else if (!book.unlimitedAccess) {
@@ -1776,13 +1827,14 @@ export default function App() {
                                             <span className="text-[10px] font-black text-emerald-500/60">{language === 'ar' ? 'تم التحميل' : 'Downloaded'}</span>
                                           ) : (
                                             <a 
-                                              href={book.fileUrl || "#"} 
+                                              href={getSafeHttpUrl(ownedBookFiles[bookId] || book.fileUrl) || "#"} 
                                               download={book.openInBrowser ? undefined : `${book.title}.pdf`}
                                               target="_blank"
                                               rel="noopener noreferrer"
                                               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-950 font-black text-[10px] transition-all shadow ${book.openInBrowser ? 'bg-indigo-400 hover:bg-white' : 'bg-emerald-500 hover:bg-white'}`}
                                               onClick={(e) => {
-                                                if (!book.fileUrl) {
+                                                const safeUrl = getSafeHttpUrl(ownedBookFiles[bookId] || book.fileUrl);
+                                                if (!safeUrl) {
                                                   e.preventDefault();
                                                   showToast(language === 'ar' ? "ملف الكتاب غير متوفر حالياً" : "Book file not available yet", "error");
                                                 } else if (!book.unlimitedAccess) {
@@ -1839,6 +1891,7 @@ export default function App() {
                             currentUser={
                               user
                                 ? {
+                                    uid: user.uid,
                                     email: user.email || "",
                                     name: user.displayName || "",
                                   }

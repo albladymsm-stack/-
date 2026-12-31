@@ -81,7 +81,7 @@ export default function LoginModal({ isOpen, onClose, language, showToast }: Log
           <div className="p-6 sm:p-10 overflow-y-auto no-scrollbar relative z-10">
             <div className="flex flex-col items-center text-center space-y-6">
               <div className="w-16 h-16 sm:w-20 sm:h-20 bg-emerald-500/10 rounded-[1.5rem] sm:rounded-[2rem] flex items-center justify-center text-emerald-400 border border-emerald-500/20 transform rotate-3">
-                <LogIn size={32} sm:size={40} />
+                <LogIn className="w-8 h-8 sm:w-10 sm:h-10" />
               </div>
               <div className="space-y-2">
                 <h3 className="text-xl sm:text-2xl font-black text-white">{language === 'ar' ? 'مرحباً بك مجدداً' : 'Welcome Back'}</h3>
