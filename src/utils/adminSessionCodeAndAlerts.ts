@@ -46,6 +46,14 @@ export function handleLogoutCleanup<T extends { email?: string | null; isAdmin?:
     sessionStorage.removeItem(SESSION_PROMOTED_KEY);
     sessionStorage.removeItem("admin_authorized");
     localStorage.removeItem("admin_persistent");
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith("ticket_draft_")) localStorage.removeItem(key);
+    }
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key && key.startsWith("ticket_draft_")) sessionStorage.removeItem(key);
+    }
   } catch {
     // ignore storage errors
   }

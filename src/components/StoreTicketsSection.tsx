@@ -1,28 +1,69 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   collection,
-  doc,
   limit,
   onSnapshot,
   query,
-  serverTimestamp,
-  setDoc,
   where,
 } from "firebase/firestore";
 import { auth, db } from "../lib/firebase";
+import { isFounderEmail } from "../utils/roleAndBanGuard";
 import {
   SupportTicketRecord,
   normalizeTicketDoc,
 } from "./AdminTicketsTab";
-import { notifyNewTicketCreated } from "../utils/adminNotifications";
+import { addAdminNotification, persistAdminNotificationToFirestore } from "../utils/adminNotifications";
 
-function getTodayKey(): string {
-  return new Date().toISOString().slice(0, 10);
+const TICKET_DAILY_TIMEZONE = "Asia/Riyadh";
+
+function getRiyadhTodayKey(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: TICKET_DAILY_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
 }
 
-function generateTicketNumber(): string {
-  const randomDigits = Math.floor(1000 + Math.random() * 9000);
-  return `TKT-${Date.now().toString(36).toUpperCase()}-${randomDigits}`;
+export function getTicketDraftStorageKey(email?: string | null): string {
+  const normalized = String(email || "").trim().toLowerCase();
+  return normalized ? `ticket_draft_${normalized}` : "";
+}
+
+function readTicketDraft(email?: string | null): string {
+  const key = getTicketDraftStorageKey(email);
+  if (!key) return "";
+  try {
+    return localStorage.getItem(key) || sessionStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeTicketDraft(email: string | null | undefined, value: string): void {
+  const key = getTicketDraftStorageKey(email);
+  if (!key) return;
+  try {
+    if (value) {
+      localStorage.setItem(key, value);
+    } else {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearTicketDraft(email?: string | null): void {
+  const key = getTicketDraftStorageKey(email);
+  if (!key) return;
+  try {
+    localStorage.removeItem(key);
+    sessionStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export interface TicketCurrentUser {
@@ -33,6 +74,7 @@ export interface TicketCurrentUser {
 
 function useUserTicketsFromFirestore(currentUser?: TicketCurrentUser | null) {
   const uid = currentUser?.uid || auth.currentUser?.uid || "";
+  const userEmail = (currentUser?.email || auth.currentUser?.email || "").trim();
   const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
 
   useEffect(() => {
@@ -54,11 +96,17 @@ function useUserTicketsFromFirestore(currentUser?: TicketCurrentUser | null) {
         setTickets(items);
       },
       (err) => {
-        console.warn("Could not listen to user tickets:", err);
+        if (isFounderEmail(userEmail)) {
+          console.error("[FOUNDER DEBUG] User tickets listener error:", {
+            code: (err as { code?: string })?.code,
+            message: err?.message,
+            name: err?.name,
+          });
+        }
       }
     );
     return () => unsubscribe();
-  }, [uid]);
+  }, [uid, userEmail]);
 
   return tickets;
 }
@@ -141,28 +189,49 @@ export default function StoreTicketsSection({
   currentUser = null,
   onRequireLogin,
   onTicketCreated,
-  ownerNotifyEndpoint = "/api/notifications/owner-email",
 }: StoreTicketsSectionProps) {
   const activeUid = currentUser?.uid || auth.currentUser?.uid || "";
   const userEmail = (currentUser?.email || auth.currentUser?.email || "").trim();
-  const isLoggedIn = Boolean(activeUid && userEmail);
+  const normalizedEmail = userEmail.toLowerCase();
+  const isLoggedIn = Boolean(activeUid && normalizedEmail);
+  const isFounder = isFounderEmail(normalizedEmail);
 
   const [isFormOpen, setIsFormOpen] = useState(false);
-  const [issueText, setIssueText] = useState("");
+  const [issueText, setIssueText] = useState(() => readTicketDraft(normalizedEmail));
   const [statusMessage, setStatusMessage] = useState("");
   const [isError, setIsError] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const prevEmailRef = useRef(normalizedEmail);
   const myTickets = useUserTicketsFromFirestore(currentUser);
 
-  const hasTicketToday = myTickets.some(
-    (t) => t.createdAt && t.createdAt.slice(0, 10) === getTodayKey()
-  );
+  const hasTicketToday = !isFounder && myTickets.some((t) => {
+    if (!t.createdAt) return false;
+    const d = new Date(t.createdAt);
+    if (Number.isNaN(d.getTime())) return false;
+    return getRiyadhTodayKey(d) === getRiyadhTodayKey();
+  });
 
+  // Reset ticket text, errors, and form state whenever user.email changes or logs out
   useEffect(() => {
+    const prevEmail = prevEmailRef.current;
+    if (prevEmail && prevEmail !== normalizedEmail) {
+      if (!normalizedEmail) {
+        clearTicketDraft(prevEmail);
+      }
+    }
+    prevEmailRef.current = normalizedEmail;
+    setIssueText(normalizedEmail ? readTicketDraft(normalizedEmail) : "");
     setStatusMessage("");
     setIsFormOpen(false);
     setIsError(false);
-  }, [userEmail]);
+  }, [normalizedEmail]);
+
+  const handleIssueChange = (value: string) => {
+    setIssueText(value);
+    if (normalizedEmail) {
+      writeTicketDraft(normalizedEmail, value);
+    }
+  };
 
   const handleOpenTicketClick = () => {
     setIsError(false);
@@ -180,7 +249,7 @@ export default function StoreTicketsSection({
       setIsError(true);
       setIsFormOpen(false);
       setStatusMessage(
-        "عذراً، مسموح بفتح تذكرة دعم فني واحدة فقط في اليوم الواحد لهذا البريد. يمكنك فتح تذكرة جديدة غداً."
+        "عذراً، مسموح بفتح تذكرة دعم فني واحدة فقط يومياً لكل بريد إلكتروني (بتوقيت الرياض). يمكنك المحاولة غداً."
       );
       return;
     }
@@ -193,7 +262,7 @@ export default function StoreTicketsSection({
     e.preventDefault();
     setIsError(false);
 
-    if (!isLoggedIn || !activeUid) {
+    if (!isLoggedIn || !activeUid || !auth.currentUser) {
       setIsFormOpen(false);
       setStatusMessage("يجب تسجيل الدخول في الموقع أولاً لفتح تذكرة دعم فني.");
       if (typeof onRequireLogin === "function") {
@@ -202,61 +271,68 @@ export default function StoreTicketsSection({
       return;
     }
 
-    if (hasTicketToday) {
-      setIsError(true);
-      setIsFormOpen(false);
-      setStatusMessage(
-        "عذراً، مسموح بفتح تذكرة دعم فني واحدة فقط في اليوم الواحد لهذا البريد."
-      );
-      return;
-    }
-
     const cleanIssue = issueText.trim().slice(0, 2000);
     if (!cleanIssue) return;
 
-    const ticketId = generateTicketNumber();
-    const nowIso = new Date().toISOString();
     setSubmitting(true);
 
     try {
-      await setDoc(doc(db, "tickets", ticketId), {
-        id: ticketId,
-        userId: activeUid,
-        customerEmail: userEmail,
-        customerName: (currentUser?.name || auth.currentUser?.displayName || "").slice(0, 120),
-        issue: cleanIssue,
-        status: "مفتوحة",
-        adminReply: "",
-        createdAt: serverTimestamp(),
+      const idToken = await auth.currentUser.getIdToken();
+      const response = await fetch("/api/tickets", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          issue: cleanIssue,
+          customerName: (currentUser?.name || auth.currentUser?.displayName || "").slice(0, 120),
+        }),
       });
 
-      const newTicket: SupportTicketRecord = {
-        id: ticketId,
-        userId: activeUid,
-        customerEmail: userEmail,
-        customerName: currentUser?.name || "",
-        issue: cleanIssue,
-        status: "مفتوحة",
-        adminReply: "",
-        repliedAt: "",
-        createdAt: nowIso,
-      };
+      const data = await response.json().catch(() => ({}));
 
+      if (!response.ok || !data?.ok || !data?.ticket) {
+        if (isFounder) {
+          console.error("[FOUNDER DEBUG] POST /api/tickets failed:", {
+            status: response.status,
+            code: data?.code,
+            error: data?.error,
+            debug: data?.debug,
+          });
+        }
+        setIsError(true);
+        setStatusMessage(
+          data?.error || "تعذر حفظ التذكرة حالياً. تأكد من تسجيل الدخول وعدم حظر الحساب."
+        );
+        return;
+      }
+
+      const newTicket = data.ticket as SupportTicketRecord;
+      clearTicketDraft(normalizedEmail);
       setIssueText("");
       setIsFormOpen(false);
       setStatusMessage(
-        `تم إنشاء التذكرة رقم (${ticketId}) وحفظها لبريدك (${userEmail}). المشكلة سوف تنحل بعد 24 ساعة أو سوف يرد عليك صاحب المتجر.`
+        `تم إنشاء التذكرة رقم (${newTicket.id}) وحفظها لبريدك (${userEmail}). المشكلة سوف تنحل بعد 24 ساعة أو سوف يرد عليك صاحب المتجر.`
       );
 
       if (typeof onTicketCreated === "function") {
         onTicketCreated(newTicket);
       }
 
-      await notifyNewTicketCreated(newTicket, ownerNotifyEndpoint);
+      const notif = addAdminNotification({
+        type: "ticket",
+        title: `تذكرة دعم فني جديدة (${newTicket.id})`,
+        message: `فتح العميل (${userEmail}) التذكرة رقم ${newTicket.id}: ${newTicket.issue}`,
+        meta: { ticketId: newTicket.id, customerEmail: userEmail },
+      });
+      void persistAdminNotificationToFirestore(notif);
     } catch (err) {
-      console.error("Failed to create ticket in Firestore:", err);
+      if (isFounder) {
+        console.error("[FOUNDER DEBUG] Ticket submit exception:", err);
+      }
       setIsError(true);
-      setStatusMessage("تعذر حفظ التذكرة حالياً. تأكد من تسجيل الدخول وعدم حظر الحساب.");
+      setStatusMessage("تعذر حفظ التذكرة حالياً. تأكد من اتصال الإنترنت ثم أعد المحاولة.");
     } finally {
       setSubmitting(false);
     }
@@ -302,7 +378,11 @@ export default function StoreTicketsSection({
             </button>
 
             {isFormOpen && !hasTicketToday && (
-              <form onSubmit={(e) => void handleSubmitTicket(e)} className="space-y-3 pt-1">
+              <form
+                key={userEmail || "guest"}
+                onSubmit={(e) => void handleSubmitTicket(e)}
+                className="space-y-3 pt-1"
+              >
                 <div className="text-xs text-slate-300">
                   البريد المسجل للتذكرة:{" "}
                   <span dir="ltr" className="text-emerald-300 font-semibold">
@@ -313,7 +393,7 @@ export default function StoreTicketsSection({
                   rows={4}
                   maxLength={2000}
                   value={issueText}
-                  onChange={(e) => setIssueText(e.target.value)}
+                  onChange={(e) => handleIssueChange(e.target.value)}
                   placeholder="اكتب مشكلتك هنا..."
                   required
                   className="w-full rounded-xl bg-[#0b1218] border border-white/10 p-3 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 resize-none"

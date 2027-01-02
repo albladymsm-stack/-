@@ -210,13 +210,13 @@ test("Firestore security rules enforce founder, manager, customer and coupon per
       await assertSucceeds(getDoc(doc(customerDb, "book_files/book-1")));
     });
 
-    await t.test("support tickets isolate customers and admins only can reply", async () => {
+    await t.test("support tickets are server-created only, isolate customers, and admins only can reply", async () => {
       await resetAndSeed();
       const managerDb = context("manager", MANAGER);
       const customerDb = context("customer", "customer@example.test");
       const otherDb = context("staff", STAFF);
 
-      await assertSucceeds(setDoc(doc(customerDb, "tickets/tkt-1"), {
+      await assertFails(setDoc(doc(customerDb, "tickets/tkt-1"), {
         id: "tkt-1",
         userId: "customer",
         customerEmail: "customer@example.test",
@@ -225,6 +225,24 @@ test("Firestore security rules enforce founder, manager, customer and coupon per
         adminReply: "",
         createdAt: serverTimestamp(),
       }));
+      await assertFails(setDoc(doc(customerDb, "ticket_daily_locks/customer@example.test_2027-01-02"), {
+        email: "customer@example.test",
+        userId: "customer",
+        dateKey: "2027-01-02",
+        ticketId: "tkt-1",
+        createdAt: serverTimestamp(),
+      }));
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), "tickets/tkt-1"), {
+          id: "tkt-1",
+          userId: "customer",
+          customerEmail: "customer@example.test",
+          issue: "Need help",
+          status: "مفتوحة",
+          adminReply: "",
+          createdAt: new Date(),
+        });
+      });
       await assertFails(getDoc(doc(otherDb, "tickets/tkt-1")));
       await assertSucceeds(getDoc(doc(customerDb, "tickets/tkt-1")));
       await assertSucceeds(getDoc(doc(managerDb, "tickets/tkt-1")));

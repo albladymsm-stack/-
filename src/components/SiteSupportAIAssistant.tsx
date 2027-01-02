@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from "react";
-import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where } from "firebase/firestore";
-import { auth, db } from "../lib/firebase";
+import { auth } from "../lib/firebase";
 import { Book, Language } from "../types";
 import { RESPONSIVE_SIZES, sizeClass } from "../utils/responsiveSizingConfig";
-import { notifyNewTicketCreated } from "../utils/adminNotifications";
+import { isFounderEmail } from "../utils/roleAndBanGuard";
+import { addAdminNotification, persistAdminNotificationToFirestore } from "../utils/adminNotifications";
+import { clearTicketDraft, getTicketDraftStorageKey } from "./StoreTicketsSection";
 
 export interface SupportTicket {
   id: string;
@@ -47,9 +48,27 @@ export default function SiteSupportAIAssistant({
   const [isOpen, setIsOpen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("chat");
   const [input, setInput] = useState("");
+  const activeEmail = String(customerEmail || auth.currentUser?.email || "").trim().toLowerCase();
+  const prevEmailRef = useRef(activeEmail);
   const [ticketText, setTicketText] = useState("");
   const [ticketNotice, setTicketNotice] = useState("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const prevEmail = prevEmailRef.current;
+    if (prevEmail && prevEmail !== activeEmail && !activeEmail) {
+      clearTicketDraft(prevEmail);
+    }
+    prevEmailRef.current = activeEmail;
+    try {
+      const key = getTicketDraftStorageKey(activeEmail);
+      setTicketText(key ? localStorage.getItem(key) || sessionStorage.getItem(key) || "" : "");
+    } catch {
+      setTicketText("");
+    }
+    setTicketNotice("");
+    setViewMode("chat");
+  }, [activeEmail]);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -382,55 +401,57 @@ export default function SiteSupportAIAssistant({
       return;
     }
 
-    const todayKey = new Date().toISOString().slice(0, 10);
+    const normalizedEmail = currentUser.email.trim().toLowerCase();
     try {
-      const existingSnap = await getDocs(
-        query(collection(db, "tickets"), where("userId", "==", currentUser.uid), limit(20))
-      );
-      const alreadyOpenedToday = existingSnap.docs.some((d) => {
-        const created = d.data()?.createdAt?.toDate?.()?.toISOString?.() || "";
-        return created.slice(0, 10) === todayKey;
+      const idToken = await currentUser.getIdToken();
+      const response = await fetch("/api/tickets", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          issue: cleanIssue,
+          customerName: (customerName || currentUser.displayName || "").trim().slice(0, 120),
+        }),
       });
-      if (alreadyOpenedToday) {
-        setTicketNotice("عذراً، مسموح بفتح تذكرة دعم فني واحدة فقط في اليوم الواحد لهذا البريد.");
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.ok || !data?.ticket) {
+        if (isFounderEmail(normalizedEmail)) {
+          console.error("[FOUNDER DEBUG] AI assistant POST /api/tickets failed:", {
+            status: response.status,
+            code: data?.code,
+            error: data?.error,
+            debug: data?.debug,
+          });
+        }
+        setTicketNotice(data?.error || "تعذر إرسال التذكرة حالياً. يرجى المحاولة لاحقاً.");
         return;
       }
 
-      const ticketId = `TKT-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
-      await setDoc(doc(db, "tickets", ticketId), {
-        id: ticketId,
-        userId: currentUser.uid,
-        customerEmail: currentUser.email,
-        customerName: (customerName || currentUser.displayName || "").trim().slice(0, 120),
-        issue: cleanIssue,
-        status: "مفتوحة",
-        adminReply: "",
-        createdAt: serverTimestamp(),
-      });
-
-      const newTicket: SupportTicket = {
-        id: ticketId,
-        customerEmail: currentUser.email,
-        customerName: (customerName || currentUser.displayName || "").trim(),
-        issue: cleanIssue,
-        status: "مفتوحة",
-        adminReply: "",
-        repliedAt: "",
-        createdAt: new Date().toISOString(),
-      };
+      const newTicket = data.ticket as SupportTicket;
+      clearTicketDraft(normalizedEmail);
 
       if (typeof onCreateTicket === "function") {
         onCreateTicket(newTicket);
       }
 
-      void notifyNewTicketCreated(newTicket);
+      const notif = addAdminNotification({
+        type: "ticket",
+        title: `تذكرة دعم فني جديدة (${newTicket.id})`,
+        message: `فتح العميل (${normalizedEmail}) التذكرة رقم ${newTicket.id}: ${newTicket.issue}`,
+        meta: { ticketId: newTicket.id, customerEmail: normalizedEmail },
+      });
+      void persistAdminNotificationToFirestore(notif);
 
       setTicketNotice(
-        `تم إنشاء التذكرة (${ticketId}). المشكلة سوف تنحل بعد 24 ساعة أو سوف يرد عليك صاحب المتجر.`
+        `تم إنشاء التذكرة (${newTicket.id}). المشكلة سوف تنحل بعد 24 ساعة أو سوف يرد عليك صاحب المتجر.`
       );
       setTicketText("");
     } catch (err) {
-      console.error("Failed creating support ticket from AI assistant:", err);
+      if (isFounderEmail(normalizedEmail)) {
+        console.error("[FOUNDER DEBUG] AI assistant ticket exception:", err);
+      }
       setTicketNotice("تعذر إرسال التذكرة حالياً. يرجى المحاولة لاحقاً.");
     }
   };
@@ -567,11 +588,23 @@ export default function SiteSupportAIAssistant({
                 </button>
               </div>
 
-              <form onSubmit={handleSubmitTicket} className="space-y-2.5">
+              <form key={activeEmail || "guest"} onSubmit={handleSubmitTicket} className="space-y-2.5">
                 <textarea
                   rows={4}
                   value={ticketText}
-                  onChange={(e) => setTicketText(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTicketText(val);
+                    const key = getTicketDraftStorageKey(activeEmail);
+                    if (key) {
+                      try {
+                        if (val) localStorage.setItem(key, val);
+                        else localStorage.removeItem(key);
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }
+                  }}
                   placeholder="اكتب مشكلتك هنا..."
                   required
                   className="w-full bg-white/5 border border-white/10 rounded-xl p-2.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 resize-none"

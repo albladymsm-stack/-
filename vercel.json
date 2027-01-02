@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/tickets.ts": {
+      "includeFiles": "firebase-applet-config.json"
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",

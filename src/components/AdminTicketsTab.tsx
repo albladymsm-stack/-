@@ -10,7 +10,9 @@ import {
   serverTimestamp,
   updateDoc,
 } from "firebase/firestore";
-import { db } from "../lib/firebase";
+import { onAuthStateChanged } from "firebase/auth";
+import { auth, db } from "../lib/firebase";
+import { isFounderEmail } from "../utils/roleAndBanGuard";
 import { notifyCustomerTicketReply } from "../utils/adminNotifications";
 
 export const TICKETS_STORAGE_KEY = "store_support_tickets_v1";
@@ -99,29 +101,52 @@ export default function AdminTicketsTab({
   >({});
 
   useEffect(() => {
-    const q = query(
-      collection(db, "tickets"),
-      orderBy("createdAt", "desc"),
-      limit(100)
-    );
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const items = snapshot.docs.map((snap) =>
-          normalizeTicketDoc(snap.id, snap.data() as Record<string, any>)
-        );
-        setTickets(items);
+    let unsubscribeSnapshot: (() => void) | null = null;
+    const unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
+      }
+      if (!currentUser) {
+        setTickets([]);
         setLoadError("");
         setLoading(false);
-        writeStoredSupportTickets(items, false);
-      },
-      (err) => {
-        console.error("Failed loading tickets from Firestore:", err);
-        setLoadError("تعذر تحميل التذاكر من قاعدة البيانات حالياً.");
-        setLoading(false);
+        return;
       }
-    );
-    return () => unsubscribe();
+      setLoading(true);
+      const q = query(
+        collection(db, "tickets"),
+        orderBy("createdAt", "desc"),
+        limit(100)
+      );
+      unsubscribeSnapshot = onSnapshot(
+        q,
+        (snapshot) => {
+          const items = snapshot.docs.map((snap) =>
+            normalizeTicketDoc(snap.id, snap.data() as Record<string, any>)
+          );
+          setTickets(items);
+          setLoadError("");
+          setLoading(false);
+          writeStoredSupportTickets(items, false);
+        },
+        (err) => {
+          if (isFounderEmail(currentUser.email)) {
+            console.error("[FOUNDER DEBUG] Tickets Firestore load error:", {
+              code: (err as { code?: string })?.code,
+              message: err?.message,
+              name: err?.name,
+            });
+          }
+          setLoadError("تعذر تحميل التذاكر من قاعدة البيانات حالياً.");
+          setLoading(false);
+        }
+      );
+    });
+    return () => {
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+      unsubscribeAuth();
+    };
   }, []);
 
   const handleSaveReply = async (

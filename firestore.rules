@@ -484,21 +484,14 @@ service cloud.firestore {
       }
     }
 
-    // -- Collection: Support Tickets (Persistent Across Devices) --
+    // -- Collection: Support Tickets (Server-Only Creation, Persistent Across Devices) --
     match /tickets/{ticketId} {
       allow get: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
 
-      allow create: if isSignedIn() &&
-        isNotBanned() &&
-        isValidId(ticketId) &&
-        isValidTicket(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        request.auth.token.email != null &&
-        incoming().customerEmail.lower() == request.auth.token.email.lower() &&
-        incoming().status == 'مفتوحة' &&
-        incoming().adminReply == '' &&
-        incoming().createdAt == request.time;
+      // Ticket creation is enforced server-side via POST /api/tickets (Admin SDK Transaction)
+      // to guarantee the 1-ticket-per-day-per-email lock in ticket_daily_locks.
+      allow create: if false;
 
       allow update: if isAdmin() &&
         isValidId(ticketId) &&
@@ -523,6 +516,11 @@ service cloud.firestore {
                (!('repliedAt' in data) || (data.repliedAt is string && data.repliedAt.size() <= 64)) &&
                data.createdAt is timestamp;
       }
+    }
+
+    // -- Collection: Ticket Daily Locks (Server Admin SDK Only) --
+    match /ticket_daily_locks/{lockId} {
+      allow read, write: if false;
     }
 
     // -- Collection: Persistent Admin Notifications --

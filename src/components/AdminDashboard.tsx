@@ -133,7 +133,13 @@ export default function AdminDashboard({ isOpen, onClose, language, showToast }:
         setOpenTicketsCount(pendingCount);
       },
       (err) => {
-        console.warn("Could not count open tickets:", err);
+        if (isFounderEmail(user?.email)) {
+          console.error("[FOUNDER DEBUG] Open tickets count error:", {
+            code: (err as { code?: string })?.code,
+            message: err?.message,
+            name: err?.name,
+          });
+        }
       }
     );
     return () => {

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useMemo, useEffect, useRef, useCallback, FormEvent } from "react";
+import { Fragment, useState, useMemo, useEffect, useRef, useCallback, FormEvent } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { 
   Menu, 
@@ -1417,18 +1417,20 @@ export default function App() {
                   </div>
                   
                   {/* Support Ticket Section */}
-                  <StoreTicketsSection
-                    currentUser={
-                      user
-                        ? {
-                            uid: user.uid,
-                            email: user.email || "",
-                            name: user.displayName || "",
-                          }
-                        : null
-                    }
-                    onRequireLogin={() => setIsLoginOpen(true)}
-                  />
+                  <Fragment key={user?.email || "guest"}>
+                    <StoreTicketsSection
+                      currentUser={
+                        user
+                          ? {
+                              uid: user.uid,
+                              email: user.email || "",
+                              name: user.displayName || "",
+                            }
+                          : null
+                      }
+                      onRequireLogin={() => setIsLoginOpen(true)}
+                    />
+                  </Fragment>
                 </div>
 
                 <div className="lg:w-1/3 flex items-center justify-center bg-white/[0.02] border border-white/5 p-8 sm:p-12 rounded-[2.5rem] sm:rounded-[3.5rem] backdrop-blur-2xl">

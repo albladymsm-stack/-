@@ -6,10 +6,18 @@ import rateLimit from "express-rate-limit";
 import path from "path";
 import { z } from "zod";
 import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { getAuth } from "firebase-admin/auth";
 import firebaseConfig from "./firebase-applet-config.json";
 import { verifyBankReceiptOnServer } from "./server/gemini";
+import {
+  TICKET_DAILY_LIMIT_MESSAGE_AR,
+  buildDailyTicketLockId,
+  getRiyadhDateKey,
+  isFounderTicketBypassEnabled,
+  isUserRecordBanned,
+  normalizeTicketEmail,
+} from "./server/ticketLock";
 import {
   notifyPendingOrderByEmail,
   onOrderApproved,
@@ -528,6 +536,11 @@ const approveOrderNotifySchema = z.object({
   customerName: z.string().trim().max(100).optional(),
   email: z.string().trim().email().max(200).optional().or(z.literal("")),
   notificationSent: z.boolean().optional().default(false),
+});
+
+const createTicketSchema = z.object({
+  issue: z.string().trim().min(1, "نص التذكرة مطلوب").max(2000, "نص التذكرة طويل جداً"),
+  customerName: z.string().trim().max(120).optional().default(""),
 });
 
 const ticketEmailSchema = z.object({
@@ -1086,6 +1099,140 @@ async function startServer() {
       notifyResult,
     });
   };
+
+  app.post("/api/tickets", contactLimiter, requireGoogleAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = createTicketSchema.safeParse(req.body ?? {});
+    if (!parsed.success || !req.verifiedUser) {
+      return res.status(400).json({
+        ok: false,
+        error: "يرجى كتابة وصف المشكلة بشكل صحيح.",
+        details: parsed.success ? undefined : parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const adminDb = getFirebaseAdminDb();
+    if (!adminDb) {
+      return res.status(503).json({
+        ok: false,
+        error: "خدمة التذاكر غير مهيأة على الخادم حالياً.",
+      });
+    }
+
+    const uid = req.verifiedUser.uid;
+    const emailLower = normalizeTicketEmail(req.verifiedUser.email);
+    if (!emailLower) {
+      return res.status(400).json({
+        ok: false,
+        error: "لا يوجد بريد إلكتروني موثّق مرتبط بالحساب.",
+      });
+    }
+
+    const customerName = (parsed.data.customerName || req.verifiedUser.name || "").trim().slice(0, 120);
+    const issue = parsed.data.issue.trim().slice(0, 2000);
+    const now = new Date();
+    const dateKey = getRiyadhDateKey(now);
+    const lockId = buildDailyTicketLockId(emailLower, now);
+    const bypassDailyLock = isFounderTicketBypassEnabled(emailLower);
+    const ticketId = `TKT-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    try {
+      await adminDb.runTransaction(async (transaction) => {
+        const userRef = adminDb.collection("users").doc(uid);
+        const lockRef = adminDb.collection("ticket_daily_locks").doc(lockId);
+        const ticketRef = adminDb.collection("tickets").doc(ticketId);
+
+        const [userSnap, lockSnap] = await Promise.all([
+          transaction.get(userRef),
+          bypassDailyLock ? Promise.resolve(null) : transaction.get(lockRef),
+        ]);
+
+        if (emailLower !== "albladymsm@gmail.com" && userSnap.exists) {
+          const userData = userSnap.data() as Record<string, unknown> | undefined;
+          if (isUserRecordBanned(userData)) {
+            throw new Error("USER_BANNED");
+          }
+        }
+
+        if (!bypassDailyLock && lockSnap && lockSnap.exists) {
+          throw new Error("DAILY_LIMIT_REACHED");
+        }
+
+        transaction.set(ticketRef, {
+          id: ticketId,
+          userId: uid,
+          customerEmail: emailLower,
+          customerName,
+          issue,
+          status: "مفتوحة",
+          adminReply: "",
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        if (!bypassDailyLock) {
+          transaction.set(lockRef, {
+            email: emailLower,
+            userId: uid,
+            dateKey,
+            ticketId,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+      });
+
+      const createdAtIso = now.toISOString();
+      const ticket = {
+        id: ticketId,
+        userId: uid,
+        customerEmail: emailLower,
+        customerName,
+        issue,
+        status: "مفتوحة",
+        adminReply: "",
+        repliedAt: "",
+        createdAt: createdAtIso,
+      };
+
+      void onSupportTicketCreated({
+        ticketId,
+        customerEmail: emailLower,
+        issue,
+        createdAt: createdAtIso,
+      }).catch((err) => {
+        console.error("Failed to send new ticket email notification:", err);
+      });
+
+      return res.status(201).json({
+        ok: true,
+        ticket,
+        bypassedDailyLock: bypassDailyLock,
+      });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      if (code === "USER_BANNED") {
+        return res.status(403).json({
+          ok: false,
+          code: "USER_BANNED",
+          error: "هذا الحساب موقوف عن استخدام خدمات المتجر.",
+        });
+      }
+      if (code === "DAILY_LIMIT_REACHED") {
+        return res.status(429).json({
+          ok: false,
+          code: "DAILY_LIMIT_REACHED",
+          error: TICKET_DAILY_LIMIT_MESSAGE_AR,
+        });
+      }
+      console.error("Failed creating ticket transaction:", error);
+      return res.status(503).json({
+        ok: false,
+        code: "TICKET_CREATE_FAILED",
+        error: "تعذر حفظ التذكرة حالياً. يرجى المحاولة لاحقاً.",
+        ...(emailLower === "albladymsm@gmail.com"
+          ? { debug: error instanceof Error ? error.message : String(error) }
+          : {}),
+      });
+    }
+  });
 
   app.post("/api/notifications/ticket-email", contactLimiter, handleTicketEmailNotification);
 
