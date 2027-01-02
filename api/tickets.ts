@@ -4,15 +4,46 @@ import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { z } from "zod";
-import {
-  FOUNDER_EMAIL,
-  TICKET_DAILY_LIMIT_MESSAGE_AR,
-  buildDailyTicketLockId,
-  getRiyadhDateKey,
-  isFounderTicketBypassEnabled,
-  isUserRecordBanned,
-  normalizeTicketEmail,
-} from "../server/ticketLock";
+
+const FOUNDER_EMAIL = "albladymsm@gmail.com";
+const DEFAULT_PROJECT_ID = "gen-lang-client-0925689310";
+const DEFAULT_DATABASE_ID = "ai-studio-33e0a5c3-d98f-4bb6-a0b3-1e06569f2763";
+const TICKET_DAILY_TIMEZONE = "Asia/Riyadh";
+const TICKET_DAILY_LIMIT_MESSAGE_AR =
+  "عذراً، مسموح بفتح تذكرة دعم فني واحدة فقط يومياً لكل بريد إلكتروني (بتوقيت الرياض). يمكنك المحاولة غداً.";
+
+function getRiyadhDateKey(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: TICKET_DAILY_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+function normalizeTicketEmail(email?: string | null): string {
+  return String(email || "").trim().toLowerCase();
+}
+
+function buildDailyTicketLockId(email: string, date: Date = new Date()): string {
+  return `${normalizeTicketEmail(email)}_${getRiyadhDateKey(date)}`;
+}
+
+function isFounderTicketBypassEnabled(email: string): boolean {
+  return (
+    normalizeTicketEmail(email) === FOUNDER_EMAIL &&
+    String(process.env.TICKET_DAILY_LIMIT_BYPASS_FOUNDER || "").trim().toLowerCase() === "true"
+  );
+}
+
+function isUserRecordBanned(userData?: Record<string, unknown> | null): boolean {
+  if (!userData) return false;
+  return (
+    userData.isBanned === true ||
+    userData.emailBanned === true ||
+    userData.deviceBanned === true
+  );
+}
 
 interface ServerlessRequest {
   method?: string;
@@ -42,40 +73,55 @@ function loadFirebaseConfig(): { projectId: string; databaseId: string } {
     const raw = readFileSync(path.join(process.cwd(), "firebase-applet-config.json"), "utf8");
     fileConfig = JSON.parse(raw) as FirebaseAppletConfig;
   } catch {
-    // Fallback to environment variables when running outside repo root
+    // Fallback to environment variables or hardcoded project defaults
   }
 
   const projectId =
-    process.env.FIREBASE_PROJECT_ID ||
-    process.env.GOOGLE_CLOUD_PROJECT ||
-    fileConfig.projectId ||
-    "";
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.GOOGLE_CLOUD_PROJECT?.trim() ||
+    fileConfig.projectId?.trim() ||
+    DEFAULT_PROJECT_ID;
   const databaseId =
-    process.env.FIREBASE_DATABASE_ID ||
-    fileConfig.firestoreDatabaseId ||
-    "(default)";
+    process.env.FIREBASE_DATABASE_ID?.trim() ||
+    fileConfig.firestoreDatabaseId?.trim() ||
+    DEFAULT_DATABASE_ID;
 
   return { projectId, databaseId };
+}
+
+function parseServiceAccount(rawValue: string): Record<string, unknown> {
+  const trimmed = rawValue.trim();
+  const unwrapped =
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+      ? trimmed.slice(1, -1)
+      : trimmed;
+
+  const parsed = JSON.parse(unwrapped) as Record<string, unknown>;
+  if (typeof parsed.private_key === "string") {
+    parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
+  }
+  return parsed;
 }
 
 function getFirebaseAdminResources() {
   const { projectId, databaseId } = loadFirebaseConfig();
   if (!projectId || projectId === "remixed-project-id") {
-    return null;
+    throw new Error("MISSING_FIREBASE_PROJECT_ID");
   }
 
   const app = getApps().length
     ? getApp()
     : (() => {
         const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-        if (serviceAccountJson) {
-          const serviceAccount = JSON.parse(serviceAccountJson);
-          return initializeApp({
-            credential: cert(serviceAccount),
-            projectId,
-          });
+        if (!serviceAccountJson || !serviceAccountJson.trim()) {
+          throw new Error("MISSING_FIREBASE_SERVICE_ACCOUNT_JSON");
         }
-        return initializeApp({ projectId });
+        const serviceAccount = parseServiceAccount(serviceAccountJson);
+        return initializeApp({
+          credential: cert(serviceAccount as Parameters<typeof cert>[0]),
+          projectId,
+        });
       })();
 
   return {
@@ -109,6 +155,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     res.setHeader("Allow", "POST");
     return res.status(405).json({
       ok: false,
+      code: "METHOD_NOT_ALLOWED",
       error: "الطريقة غير مدعومة.",
     });
   }
@@ -118,6 +165,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
   if (!token) {
     return res.status(401).json({
       ok: false,
+      code: "MISSING_AUTH_TOKEN",
       requireLogin: true,
       error: "يجب تسجيل الدخول عبر جوجل أولاً لفتح تذكرة دعم فني.",
     });
@@ -127,16 +175,15 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
   try {
     resources = getFirebaseAdminResources();
   } catch (err) {
-    console.error("Failed initializing Firebase Admin in /api/tickets:", err);
+    const errMsg = err instanceof Error ? err.message : "INIT_ERROR";
+    const safeCode =
+      errMsg === "MISSING_FIREBASE_SERVICE_ACCOUNT_JSON" || errMsg === "MISSING_FIREBASE_PROJECT_ID"
+        ? errMsg
+        : "FIREBASE_ADMIN_INIT_FAILED";
+    console.error("Failed initializing Firebase Admin in /api/tickets:", safeCode);
     return res.status(503).json({
       ok: false,
-      error: "خدمة التذاكر غير مهيأة على الخادم حالياً.",
-    });
-  }
-
-  if (!resources) {
-    return res.status(503).json({
-      ok: false,
+      code: safeCode,
       error: "خدمة التذاكر غير مهيأة على الخادم حالياً.",
     });
   }
@@ -151,9 +198,12 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     uid = decoded.uid;
     emailLower = normalizeTicketEmail(decoded.email);
     tokenName = String(decoded.name || decoded.email || "عميل");
-  } catch {
+  } catch (err) {
+    const errCode = (err as { code?: string })?.code || "INVALID_ID_TOKEN";
+    console.error("verifyIdToken failed in /api/tickets:", errCode);
     return res.status(401).json({
       ok: false,
+      code: errCode,
       requireLogin: true,
       error: "جلسة تسجيل الدخول غير صالحة، يرجى تسجيل الدخول عبر جوجل.",
     });
@@ -162,6 +212,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
   if (!emailLower) {
     return res.status(400).json({
       ok: false,
+      code: "MISSING_VERIFIED_EMAIL",
       error: "لا يوجد بريد إلكتروني موثّق مرتبط بالحساب.",
     });
   }
@@ -170,6 +221,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
   if (!parsed.success) {
     return res.status(400).json({
       ok: false,
+      code: "INVALID_TICKET_BODY",
       error: "يرجى كتابة وصف المشكلة بشكل صحيح.",
       details: parsed.error.flatten().fieldErrors,
     });
@@ -258,13 +310,14 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
         error: TICKET_DAILY_LIMIT_MESSAGE_AR,
       });
     }
-    console.error("Failed creating ticket transaction in /api/tickets:", error);
+    const firestoreCode = String((error as { code?: unknown })?.code || "TICKET_CREATE_FAILED");
+    console.error("Failed creating ticket transaction in /api/tickets:", firestoreCode);
     return res.status(503).json({
       ok: false,
-      code: "TICKET_CREATE_FAILED",
+      code: firestoreCode,
       error: "تعذر حفظ التذكرة حالياً. يرجى المحاولة لاحقاً.",
       ...(emailLower === FOUNDER_EMAIL
-        ? { debug: error instanceof Error ? error.message : String(error) }
+        ? { debug: (error instanceof Error ? error.message : String(error)).slice(0, 180) }
         : {}),
     });
   }

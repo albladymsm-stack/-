@@ -301,10 +301,15 @@ export default function StoreTicketsSection({
             debug: data?.debug,
           });
         }
+        const baseError =
+          data?.error || "تعذر حفظ التذكرة حالياً. تأكد من تسجيل الدخول وعدم حظر الحساب.";
+        const founderDetail = isFounder
+          ? ` [HTTP ${response.status}${data?.code ? ` | ${data.code}` : ""}${
+              data?.debug ? ` | ${String(data.debug).slice(0, 120)}` : ""
+            }]`
+          : "";
         setIsError(true);
-        setStatusMessage(
-          data?.error || "تعذر حفظ التذكرة حالياً. تأكد من تسجيل الدخول وعدم حظر الحساب."
-        );
+        setStatusMessage(`${baseError}${founderDetail}`);
         return;
       }
 
