@@ -30,37 +30,23 @@ export function getTicketDraftStorageKey(email?: string | null): string {
   return normalized ? `ticket_draft_${normalized}` : "";
 }
 
-function readTicketDraft(email?: string | null): string {
-  const key = getTicketDraftStorageKey(email);
-  if (!key) return "";
+function purgeAllTicketDrafts(storage: Storage): void {
   try {
-    return localStorage.getItem(key) || sessionStorage.getItem(key) || "";
-  } catch {
-    return "";
-  }
-}
-
-function writeTicketDraft(email: string | null | undefined, value: string): void {
-  const key = getTicketDraftStorageKey(email);
-  if (!key) return;
-  try {
-    if (value) {
-      localStorage.setItem(key, value);
-    } else {
-      localStorage.removeItem(key);
-      sessionStorage.removeItem(key);
+    for (let i = storage.length - 1; i >= 0; i--) {
+      const key = storage.key(i);
+      if (key && key.startsWith("ticket_draft_")) {
+        storage.removeItem(key);
+      }
     }
   } catch {
     // ignore storage errors
   }
 }
 
-export function clearTicketDraft(email?: string | null): void {
-  const key = getTicketDraftStorageKey(email);
-  if (!key) return;
+export function clearTicketDraft(_email?: string | null): void {
   try {
-    localStorage.removeItem(key);
-    sessionStorage.removeItem(key);
+    purgeAllTicketDrafts(localStorage);
+    purgeAllTicketDrafts(sessionStorage);
   } catch {
     // ignore storage errors
   }
@@ -197,7 +183,7 @@ export default function StoreTicketsSection({
   const isFounder = isFounderEmail(normalizedEmail);
 
   const [isFormOpen, setIsFormOpen] = useState(false);
-  const [issueText, setIssueText] = useState(() => readTicketDraft(normalizedEmail));
+  const [issueText, setIssueText] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
   const [isError, setIsError] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -211,30 +197,20 @@ export default function StoreTicketsSection({
     return getRiyadhTodayKey(d) === getRiyadhTodayKey();
   });
 
-  // Reset ticket text, errors, and form state whenever user.email changes or logs out
+  // Always clear legacy stored ticket drafts on mount, logout, or account switch
   useEffect(() => {
-    const prevEmail = prevEmailRef.current;
-    if (prevEmail && prevEmail !== normalizedEmail) {
-      if (!normalizedEmail) {
-        clearTicketDraft(prevEmail);
-      }
-    }
+    clearTicketDraft(prevEmailRef.current);
     prevEmailRef.current = normalizedEmail;
-    setIssueText(normalizedEmail ? readTicketDraft(normalizedEmail) : "");
+    setIssueText("");
     setStatusMessage("");
     setIsFormOpen(false);
     setIsError(false);
   }, [normalizedEmail]);
 
-  const handleIssueChange = (value: string) => {
-    setIssueText(value);
-    if (normalizedEmail) {
-      writeTicketDraft(normalizedEmail, value);
-    }
-  };
-
   const handleOpenTicketClick = () => {
     setIsError(false);
+    clearTicketDraft(normalizedEmail);
+    setIssueText("");
 
     if (!isLoggedIn) {
       setIsFormOpen(false);
@@ -290,23 +266,38 @@ export default function StoreTicketsSection({
         }),
       });
 
-      const data = await response.json().catch(() => ({}));
+      const rawText = await response.text().catch(() => "");
+      let data: Record<string, any> = {};
+      let parsedAsJson = false;
+      try {
+        data = rawText ? (JSON.parse(rawText) as Record<string, any>) : {};
+        parsedAsJson = true;
+      } catch {
+        data = {};
+      }
+      const vercelError = response.headers.get("x-vercel-error") || "";
 
       if (!response.ok || !data?.ok || !data?.ticket) {
         if (isFounder) {
           console.error("[FOUNDER DEBUG] POST /api/tickets failed:", {
             status: response.status,
+            vercelError,
             code: data?.code,
             error: data?.error,
             debug: data?.debug,
+            rawPreview: parsedAsJson ? undefined : rawText.slice(0, 120),
           });
         }
         const baseError =
           data?.error || "تعذر حفظ التذكرة حالياً. تأكد من تسجيل الدخول وعدم حظر الحساب.";
         const founderDetail = isFounder
-          ? ` [HTTP ${response.status}${data?.code ? ` | ${data.code}` : ""}${
-              data?.debug ? ` | ${String(data.debug).slice(0, 120)}` : ""
-            }]`
+          ? parsedAsJson
+            ? ` [HTTP ${response.status}${vercelError ? ` | ${vercelError}` : ""}${
+                data?.code ? ` | ${data.code}` : ""
+              }${data?.debug ? ` | ${String(data.debug).slice(0, 120)}` : ""}]`
+            : ` [HTTP ${response.status}${vercelError ? ` | ${vercelError}` : ""}${
+                rawText ? ` | ${rawText.replace(/\s+/g, " ").trim().slice(0, 120)}` : ""
+              }]`
           : "";
         setIsError(true);
         setStatusMessage(`${baseError}${founderDetail}`);
@@ -385,6 +376,7 @@ export default function StoreTicketsSection({
             {isFormOpen && !hasTicketToday && (
               <form
                 key={userEmail || "guest"}
+                autoComplete="off"
                 onSubmit={(e) => void handleSubmitTicket(e)}
                 className="space-y-3 pt-1"
               >
@@ -395,10 +387,12 @@ export default function StoreTicketsSection({
                   </span>
                 </div>
                 <textarea
+                  name="ticket_issue_message"
+                  autoComplete="off"
                   rows={4}
                   maxLength={2000}
                   value={issueText}
-                  onChange={(e) => handleIssueChange(e.target.value)}
+                  onChange={(e) => setIssueText(e.target.value)}
                   placeholder="اكتب مشكلتك هنا..."
                   required
                   className="w-full rounded-xl bg-[#0b1218] border border-white/10 p-3 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 resize-none"
